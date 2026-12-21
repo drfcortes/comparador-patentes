@@ -34,27 +34,21 @@ const wipoFields: Record<string, string[]> = {
   ipc: ['IC'],
 }
 
-function combinations(items: number[], size: number): number[][] {
-  if (size === 0) return [[]]
-  if (size > items.length) return []
-
-  const result: number[][] = []
-
-  function visit(start: number, chosen: number[]) {
+function* combinations(items: number[], size: number): Generator<number[]> {
+  if (size < 0 || size > items.length) return
+  function* visit(start: number, chosen: number[]): Generator<number[]> {
     if (chosen.length === size) {
-      result.push([...chosen])
+      yield [...chosen]
       return
     }
-
     for (let i = start; i <= items.length - (size - chosen.length); i++) {
       chosen.push(items[i])
-      visit(i + 1, chosen)
+      yield* visit(i + 1, chosen)
       chosen.pop()
     }
   }
-
-  visit(0, [])
-  return result
+  // The caller stops at its per-size limit. Do not allocate the unused combinations.
+  yield* visit(0, [])
 }
 
 export function queryFor(

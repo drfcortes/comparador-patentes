@@ -1,80 +1,18 @@
-# React + TypeScript + Vite
+# Comparador de Patentes
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Herramienta de apoyo al cotejo documental. No sustituye el examen técnico ni jurídico.
 
-Currently, two official plugins are available:
+- **Búsquedas:** organiza conceptos y genera consultas para Espacenet y PATENTSCOPE. Importa y exporta la estrategia en formatos de hoja de cálculo.
+- **Comparación:** compara la solicitud frente a documentos D con MiniLM multilingüe en el navegador. La EPO recibe solo el identificador de la publicación que se consulta, no el texto del expediente. También puedes cargar reivindicaciones manualmente.
+- **Expediente:** genera estrategia y novedad en Excel, oficio editable en Word e informe en PDF. Los capítulos y fundamentos del oficio los selecciona el examinador. Los borradores se guardan en el navegador; el expediente se puede respaldar en JSON.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Desarrollo
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
+```sh
+npm ci
+npm run dev
+npm run build
+npm exec -- vitest run
 ```
 
-You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
-
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
-```
-
-
-## Comparador de reivindicaciones (actualización)
-
-La pestaña **Comparación** permite cargar las reivindicaciones de la solicitud en estudio y de D1, D2, etc. Se pueden recuperar las reivindicaciones por número de publicación mediante BigQuery cuando la consulta esté dentro del límite de 10 GiB. Si la estimación excede el límite o no hay texto disponible, pegar o importar TXT/MD manualmente. No se hacen búsquedas masivas en Google Patents. Véanse `GOOGLE_BIGQUERY.md` y `SEMANTICA_LOCAL.md`.
+En Cloudflare Pages, usa `npm run build` como comando y `dist` como directorio de salida. Para la función `/api/patents`, configura tres secretos de ejecución: `EPO_OPS_KEY`, `EPO_OPS_SECRET` y `PATENTS_API_KEY`. El último es una clave distinta, que se introduce en el comparador para limitar quién consume la cuota. No incluyas ninguno en el código, en archivos de ejemplo ni en el navegador como variable de compilación. La carga manual no necesita credenciales.

@@ -12,12 +12,15 @@
   "dependencies": {
     "@huggingface/transformers": "^3.8.1",
     "@tailwindcss/vite": "^4.3.3",
+    "docx": "9.18.0",
+    "jspdf": "4.2.1",
+    "jspdf-autotable": "5.0.9",
     "lucide-react": "^1.55.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "saxes": "6.0.0",
     "tailwindcss": "^4.3.3",
-    "xlsx": "^0.18.5"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
