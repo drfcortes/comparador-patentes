@@ -1,53 +1,127 @@
-/** Recuperación puntual de reivindicaciones por número de publicación. No realiza búsquedas de texto. */
-interface Env { GOOGLE_SERVICE_ACCOUNT_JSON?: string; BIGQUERY_PROJECT_ID?: string; PATENTS_API_KEY?: string }
-type BqResponse = { jobComplete?: boolean; rows?: { f: { v: unknown }[] }[]; errors?: { message: string }[]; error?: { message: string }; totalBytesProcessed?: string; totalBytesBilled?: string }
-const LIMIT_BYTES = 10 * 1024 ** 3
-const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } })
-const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-const encode = (text: string) => b64url(new TextEncoder().encode(text))
-async function accessToken(raw: string): Promise<string> {
-  const account = JSON.parse(raw) as { client_email: string; private_key: string }
-  if (!account.client_email || !account.private_key) throw new Error('Cuenta de servicio incompleta')
-  const now = Math.floor(Date.now() / 1000)
-  const payload = encode(JSON.stringify({ iss: account.client_email, scope: 'https://www.googleapis.com/auth/bigquery', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3500 }))
-  const unsigned = `${encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))}.${payload}`
-  const pem = account.private_key.replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s/g, '')
-  const binary = atob(pem)
-  const key = await crypto.subtle.importKey('pkcs8', Uint8Array.from(binary, c => c.charCodeAt(0)), { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign'])
-  const signature = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(unsigned)))
-  const assertion = `${unsigned}.${b64url(signature)}`
-  const response = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }) })
-  const data = await response.json() as { access_token?: string; error_description?: string }
-  if (!response.ok || !data.access_token) throw new Error(data.error_description || 'No se pudo autenticar con Google')
+import { SaxesParser } from 'saxes'
+
+interface Env { EPO_OPS_KEY?: string; EPO_OPS_SECRET?: string; PATENTS_API_KEY?: string }
+const ops = 'https://ops.epo.org/3.2'
+const published = /^[A-Z]{2}[0-9]{3,16}[A-Z][0-9]{0,2}$/
+const json = (data: unknown, status = 200) => Response.json(data, {
+  status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
+})
+class ServiceError extends Error {
+  constructor(message: string, public status = 502) { super(message) }
+}
+async function readLimited(response: { body: ReadableStream<Uint8Array> | null }, cap: number) {
+  const reader = response.body?.getReader()
+  if (!reader) return ''
+  const decoder = new TextDecoder()
+  let size = 0, content = ''
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) return content + decoder.decode()
+      size += value.byteLength
+      if (size > cap) throw new ServiceError('La respuesta o solicitud excede el tamaño permitido.', 413)
+      content += decoder.decode(value, { stream: true })
+    }
+  } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
+}
+
+export function parseOpsClaims(xml: string, publicationNumber: string): string {
+  const sets: { language: string; claims: string[] }[] = []
+  const stack: string[] = []
+  let current: (typeof sets)[number] | undefined
+  let code = '', country = '', number = '', readReference = false
+  let capture = '', value = ''
+  let claim: { number: string; parts: string[] } | undefined
+  const parser = new SaxesParser({ xmlns: true })
+  parser.on('doctype', () => { throw new Error('El XML de reivindicaciones no debe incluir DTD.') })
+  parser.on('opentag', (tag) => {
+    const parent = stack.at(-1)
+    stack.push(tag.local)
+    const attr = (name: string) => Object.values(tag.attributes).find(a => a.local === name)?.value ?? ''
+    if (tag.local === 'fulltext-document') { sets.length = 0; code = country = number = '' }
+    if (tag.local === 'document-id' && parent === 'publication-reference') {
+      readReference = attr('document-id-type') !== 'epodoc'
+      if (readReference) code = country = number = ''
+    }
+    if (readReference && parent === 'document-id' && stack.at(-3) === 'publication-reference' && ['country', 'doc-number', 'kind'].includes(tag.local)) {
+      capture = tag.local; value = ''
+    }
+    if (tag.local === 'claims') { current = { language: attr('lang'), claims: [] }; sets.push(current) }
+    if (tag.local === 'claim' && current) claim = { number: attr('num') || String(current.claims.length + 1), parts: [] }
+    if (tag.local === 'claim-text' && claim && capture !== 'claim-text') { capture = tag.local; value = '' }
+  })
+  const add = (txt: string) => { if (capture) value += txt }
+  parser.on('text', add)
+  parser.on('cdata', add)
+  let matched: (typeof sets)[number][] = []
+  parser.on('closetag', (tag) => {
+    const name = tag.local
+    if (capture === name && (name !== 'claim-text' || !stack.slice(0, -1).includes(name))) {
+      const clean = value.replace(/\s+/g, ' ').trim()
+      if (name === 'country') country = clean
+      if (name === 'doc-number') number = clean
+      if (name === 'kind') code = clean
+      if (name === 'claim-text' && clean) claim?.parts.push(clean)
+      capture = value = ''
+    }
+    if (name === 'claim' && claim && current) {
+      const body = claim.parts.join(' ')
+      if (body) current.claims.push(`${Number(claim.number) || current.claims.length + 1}. ${body.replace(/^\d+\s*[.)]\s*/, '')}`)
+      claim = undefined
+    }
+    if (name === 'document-id' && stack.at(-2) === 'publication-reference') readReference = false
+    if (name === 'claims') current = undefined
+    if (name === 'fulltext-document' && (country + number + code).toUpperCase() === publicationNumber) matched = [...sets]
+    stack.pop()
+  })
+  parser.write(xml).close()
+  const languages = ['es', 'en']
+  return (languages.map(lang => matched.find(s => s.language === lang && s.claims.length)).find(Boolean)
+    ?? matched.find(s => s.claims.length))?.claims.join('\n') ?? ''
+}
+
+let activeToken: { secret: string; key: string; until: number; value: string } | undefined
+async function token(key: string, secret: string) {
+  if (activeToken?.key === key && activeToken.secret === secret && activeToken.until > Date.now()) return activeToken.value
+  const response = await fetch(ops + '/auth/accesstoken', {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12000),
+    headers: { Authorization: 'Basic ' + btoa(key + ':' + secret), 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'client_credentials' }),
+  })
+  if (!response.ok) throw opsFailure(response.status)
+  const data = JSON.parse(await readLimited(response, 16_384)) as { access_token?: unknown; expires_in?: string | number }
+  if (typeof data.access_token !== 'string' || !data.access_token) throw new ServiceError('La EPO no devolvió un acceso válido.')
+  activeToken = { key, secret, value: data.access_token, until: Date.now() + Math.max(0, Number(data.expires_in ?? 0) - 60) * 1000 }
   return data.access_token
 }
-function normalize(raw: string) {
-  return raw.toUpperCase().replace(/[^A-Z0-9]/g, '')
+function opsFailure(status: number) {
+  if (status === 429 || status === 403) return new ServiceError('La EPO limitó o denegó el acceso. Puedes intentar más tarde.', 503)
+  if (status === 401 || status === 400) return new ServiceError('La EPO no aceptó la consulta o las credenciales.', 502)
+  return new ServiceError('No se pudo consultar la EPO en este momento.')
 }
-export const onRequestPost = async ({ request, env }: { request: Request; env: Env }) => {
+export async function onRequestPost({ request, env }: { request: Request; env: Env }) {
+  if (!env.EPO_OPS_KEY || !env.EPO_OPS_SECRET || !env.PATENTS_API_KEY)
+    return json({ error: 'La consulta de EPO OPS aún no está configurada.' }, 503)
+  if (request.headers.get('X-Patents-Key') !== env.PATENTS_API_KEY)
+    return json({ error: 'Introduce la clave de acceso del comparador. No uses aquí las credenciales de la EPO.' }, 401)
   try {
-    if (!env.GOOGLE_SERVICE_ACCOUNT_JSON || !env.BIGQUERY_PROJECT_ID) return json({ error: 'Faltan las variables de BigQuery en Cloudflare.' }, 503)
-    if (env.PATENTS_API_KEY && request.headers.get('X-Patents-Key') !== env.PATENTS_API_KEY) return json({ error: 'Clave de acceso incorrecta.' }, 401)
-    if (Number(request.headers.get('content-length') || 0) > 4000) return json({ error: 'Solicitud demasiado grande.' }, 413)
-    const input = await request.json() as { numbers?: unknown }
-    if (!Array.isArray(input.numbers) || input.numbers.length < 1 || input.numbers.length > 4 || input.numbers.some(x => typeof x !== 'string' || x.length > 50 || !/^[A-Za-z0-9\s-]+$/.test(x))) return json({ error: 'Indica entre 1 y 4 números de publicación válidos.' }, 400)
-    const numbers = [...new Set((input.numbers as string[]).map(normalize))]
-    if (numbers.some(x => x.length < 5 || x.length > 25)) return json({ error: 'Número de publicación inválido.' }, 400)
-    const sql = `SELECT publication_number, publication_date, country_code, (SELECT x.text FROM UNNEST(title_localized) x ORDER BY IF(x.language='en',0,1) LIMIT 1) AS title, (SELECT x.text FROM UNNEST(claims_localized) x ORDER BY IF(x.language='en',0,1) LIMIT 1) AS claims FROM \`patents-public-data.patents.publications\` WHERE REGEXP_REPLACE(UPPER(publication_number), r'[^A-Z0-9]', '') IN UNNEST(@numbers) LIMIT 4`
-    const token = await accessToken(env.GOOGLE_SERVICE_ACCOUNT_JSON)
-    const url = `https://bigquery.googleapis.com/bigquery/v2/projects/${encodeURIComponent(env.BIGQUERY_PROJECT_ID)}/queries`
-    const common = { query: sql, useLegacySql: false, parameterMode: 'NAMED', queryParameters: [{ name: 'numbers', parameterType: { type: 'ARRAY', arrayType: { type: 'STRING' } }, parameterValue: { arrayValues: numbers.map(value => ({ value })) } }], maximumBytesBilled: String(LIMIT_BYTES), timeoutMs: 15000, maxResults: 4, location: 'US' }
-    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
-    const dryResponse = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ ...common, dryRun: true }) })
-    const dry = await dryResponse.json() as BqResponse
-    if (!dryResponse.ok || dry.error || dry.errors?.length) return json({ error: dry.error?.message || dry.errors?.[0]?.message || 'No se pudo estimar la consulta.' }, 502)
-    const estimated = Number(dry.totalBytesProcessed || 0)
-    if (!Number.isFinite(estimated) || estimated > LIMIT_BYTES) return json({ error: 'La consulta supera el límite seguro de 10 GiB. BigQuery no permite recuperar estas reivindicaciones económicamente con esta tabla; utiliza la importación manual.', estimatedBytes: dry.totalBytesProcessed || null, manualFallback: true }, 422)
-    const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(common) })
-    const data = await response.json() as BqResponse
-    if (!response.ok || data.errors?.length || data.error) return json({ error: data.error?.message || data.errors?.[0]?.message || 'Error de BigQuery.' }, 502)
-    if (!data.jobComplete) return json({ error: 'La consulta excedió el tiempo permitido. Puedes importar las reivindicaciones manualmente.', manualFallback: true }, 504)
-    const results = (data.rows || []).map(row => ({ publication_number: String(row.f[0]?.v || ''), publication_date: row.f[1]?.v, country_code: row.f[2]?.v, title: String(row.f[3]?.v || ''), claims: String(row.f[4]?.v || '') }))
-    return json({ results, missing: numbers.filter(n => !results.some(r => normalize(r.publication_number) === n)), bytesProcessed: data.totalBytesProcessed || null })
-  } catch (error) { return json({ error: error instanceof Error ? error.message : 'Error inesperado.' }, 500) }
+    let input: { numbers?: unknown }
+    try { input = JSON.parse(await readLimited(request, 4000)) as typeof input }
+    catch (e) { if (e instanceof ServiceError) throw e; return json({ error: 'Solicitud inválida.' }, 400) }
+    const raw: unknown = Array.isArray(input?.numbers) && input.numbers.length === 1 ? input.numbers[0] : null
+    const number = typeof raw === 'string' && raw.length <= 45 ? raw.toUpperCase().replace(/[.\s-]+/g, '') : ''
+    if (!published.test(number)) return json({ error: 'Escribe un número completo con su código de publicación, por ejemplo EP1000000A1.' }, 400)
+    const path = number.replace(/^([A-Z]{2})(\d+)([A-Z]\d{0,2})$/, '$1.$2.$3')
+    const auth = await token(env.EPO_OPS_KEY, env.EPO_OPS_SECRET)
+    const response = await fetch(ops + '/rest-services/published-data/publication/docdb/' + path + '/claims', {
+      redirect: 'error', signal: AbortSignal.timeout(15000),
+      headers: { Authorization: 'Bearer ' + auth, Accept: 'application/fulltext+xml' },
+    })
+    if (response.status === 404) return json({ results: [], manualFallback: true })
+    if (!response.ok) throw opsFailure(response.status)
+    const claims = parseOpsClaims(await readLimited(response, 2_000_000), number)
+    return json({ results: claims ? [{ publication_number: number, title: '', claims }] : [], manualFallback: !claims })
+  } catch (error) {
+    return json({ error: error instanceof ServiceError && error.status !== 413 ? error.message : error instanceof ServiceError ? 'El texto excede el tamaño permitido.' : 'La consulta a la EPO no se completó. Puedes cargar las reivindicaciones manualmente.' }, error instanceof ServiceError ? error.status : 502)
+  }
 }
