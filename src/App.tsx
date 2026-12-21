@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, ArrowUpRight, Check, ChevronRight, ClipboardCopy, FileText, Files, GitCompareArrows, Plus, Scale, Search, Trash2, Upload } from 'lucide-react'
+import { AlertCircle, ArrowUpRight, Check, ChevronRight, ClipboardCopy, FileText, Files, GitCompareArrows, Plus, Search, Trash2, Upload } from 'lucide-react'
 import { WorkspaceBar } from './components/expediente/WorkspaceBar'
 import { ACTIVE_CASE, initializeWorkspace, listWorkspaceCases, readDraft, writeDraft, WORKSPACE_KEY, workspaceChange } from './lib/expediente/workspace'
 import { StrategyEditor } from './components/StrategyEditor'
@@ -180,7 +180,7 @@ function Workbench({ caseId, onSelectCase }: {caseId: string; onSelectCase: (id:
       <header className="pc-header">
         <div className="pc-wrap pc-header-layout">
           <div className="pc-brand">
-            <span className="pc-brand-mark"><Scale size={23} aria-hidden="true" /></span>
+            <span className="pc-brand-mark"><img src="/favicon.svg?v=platano" alt="" width={34} height={34} className="rounded-lg" /></span>
             <div><h1>Comparador de Patentes</h1><p>Búsqueda y examen documental</p></div>
           </div>
           <nav aria-label="Áreas de trabajo" className="pc-nav">
