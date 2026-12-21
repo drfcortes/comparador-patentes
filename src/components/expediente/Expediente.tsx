@@ -1,7 +1,7 @@
-import { useEffect, useId, useState, type ChangeEvent, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ChangeEvent, type FocusEvent, type ReactNode } from 'react'
 import { Archive, ArrowDownToLine, BookOpen, ClipboardCheck, ExternalLink, FileSpreadsheet, FileText, Import, Plus, Trash2 } from 'lucide-react'
 import {
-  BASE_INTRO, CHAPTER_LEADS, CORRECTION_START, OFFICE_DEPARTMENT, OFFICE_EXAMINED, chapterPresets, citedItems, correctionText, officeHeader, officeParagraphs, instrumentAllowed, regimeAt, setOfficeCitation, appendCaseDocument, blankCase, blankFinding, blankNovelty, blankStrategy, CASE_KEY, CHAPTERS, dLabel, docLabel, removeCaseDocument, changeCaseDocumentNumber, publicationReferenceLink, exportProblem,
+  DEFAULT_CASE_NUMBER, OFFICE_SUBJECTS, caseYear, changeCaseYear, normalizeCaseNumber, BASE_INTRO, CHAPTER_LEADS, CORRECTION_START, OFFICE_DEPARTMENT, OFFICE_EXAMINED, chapterPresets, citedItems, correctionText, officeHeader, officeParagraphs, instrumentAllowed, regimeAt, setOfficeCitation, appendCaseDocument, blankCase, blankFinding, blankNovelty, blankStrategy, CASE_KEY, CHAPTERS, dLabel, docLabel, removeCaseDocument, changeCaseDocumentNumber, publicationReferenceLink, exportProblem,
   importComparison, importStrategy, newId, renderedOffice, restoreCase, safeLink, SOURCES, STATUS, terms,
   type Case, type Chapter, type ChapterId, type Citation, type DocumentD, type ExportKind, type Finding,
   type InstrumentId, type NoveltyStatus, type StrategyRow,
@@ -23,11 +23,12 @@ const tools = [
   { id: 'informe', title: 'Informe de búsqueda', export: 'PDF', icon: BookOpen },
 ] as const
 
-function Field({ label, value, onChange, lines, type = 'text', placeholder, maxLength }: {
-  label: string; value: string; onChange: (value: string) => void; lines?: number; type?: string; placeholder?: string; maxLength?: number
+function Field({ label, value, onChange, lines, type = 'text', placeholder, maxLength, onBlur }: {
+  label: string; value: string; onChange: (value: string) => void; lines?: number; type?: string; placeholder?: string; maxLength?: number; onBlur?: (value: string) => void
 }) {
   const id = useId()
   const props = { id, value, placeholder, maxLength: maxLength || 32000, className: fieldStyle,
+    onBlur: onBlur ? (event: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => onBlur(event.currentTarget.value) : undefined,
     onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => onChange(event.currentTarget.value) }
   return <label className="block min-w-0 space-y-1 text-xs font-medium text-slate-700" htmlFor={id}>
     <span>{label}</span>{lines ? <textarea {...props} rows={lines} /> : <input {...props} type={type} />}
@@ -244,9 +245,22 @@ export function Expediente() {
     <details className={card}>
       <summary className={summaryStyle}>{data.meta.number.trim() ? 'Datos de ' + data.meta.number : 'Datos del expediente'}</summary>
       <div className="mt-3 grid gap-3 md:grid-cols-2">
-        <Field label="Número de solicitud" value={data.meta.number} onChange={v => patchMeta('number', v)} />
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_5.5rem] gap-2">
+          <div className="min-w-0">
+            <Field label="Número de solicitud" value={data.meta.number} placeholder={DEFAULT_CASE_NUMBER}
+              onChange={v => patchMeta('number', v)} onBlur={v => patchMeta('number', normalizeCaseNumber(v))} />
+            {data.meta.number === DEFAULT_CASE_NUMBER && <p className={subtle + ' mt-1'}>Número de ejemplo. Sustitúyelo por el de tu solicitud.</p>}
+          </div>
+          <label className="block min-w-0 space-y-1 text-xs font-medium text-slate-700">
+            <span>Año</span>
+            <input key={caseYear(data.meta.number)} className={fieldStyle} defaultValue={caseYear(data.meta.number)}
+              disabled={!caseYear(data.meta.number)} type="text" inputMode="numeric" maxLength={4} pattern="[0-9]{4}"
+              onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
+              onBlur={e => { const year = e.currentTarget.value; const next = changeCaseYear(data.meta.number, year); e.currentTarget.value = caseYear(next); if (next !== data.meta.number) patchMeta('number', next) }} />
+          </label>
+        </div>
         <Field label="Fecha de solicitud" type="date" value={data.meta.date} onChange={v => patchMeta('date', v)} />
-        <div className="md:col-span-2"><Field label="Denominación" value={data.meta.title} onChange={v => patchMeta('title', v)} /></div>
+        <div className="md:col-span-2"><Field label="Título de la invención" value={data.meta.title} onChange={v => patchMeta('title', v)} /></div>
       </div>
     </details>
     <details className={card}>
@@ -338,7 +352,17 @@ export function Expediente() {
         <details className="rounded-lg border border-slate-200 p-3">
           <summary className={summaryStyle}>Encabezado, introducción y firma</summary>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            <Field label="Asunto" value={data.meta.subject} onChange={v => patchMeta('subject', v)} />
+            <div className="space-y-2">
+              <label className="block min-w-0 space-y-1 text-xs font-medium text-slate-700">
+                <span>Asunto</span>
+                <select className={fieldStyle} value={OFFICE_SUBJECTS.find(subject => subject === data.meta.subject) || 'personalizado'}
+                  onChange={e => patchMeta('subject', e.currentTarget.value === 'personalizado' ? '' : e.currentTarget.value)}>
+                  {OFFICE_SUBJECTS.map((subject, index) => <option key={subject} value={subject}>{index === 0 ? 'Primer requisito de fondo' : 'Segundo requisito de fondo'}</option>)}
+                  <option value="personalizado">Otro asunto</option>
+                </select>
+              </label>
+              {!OFFICE_SUBJECTS.some(subject => subject === data.meta.subject) && <Field label="Asunto personalizado" value={data.meta.subject} onChange={v => patchMeta('subject', v)} />}
+            </div>
             <Field label="Fecha del oficio" type="date" value={data.meta.issued} onChange={v => patchMeta('issued', v)} />
             <Field label="Destinatario" value={data.meta.applicant} onChange={v => patchMeta('applicant', v)} lines={2} />
             <Field label="Firma o cierre" value={data.meta.sign} onChange={v => patchMeta('sign', v)} lines={2} />

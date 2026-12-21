@@ -37,10 +37,23 @@ export const blankDoc = (id = newId()): DocumentD => ({ id, number: '', title: '
 export const blankStrategy = (): StrategyRow => ({ id: newId(), concept: '', field: '', terms: '' })
 export const blankNovelty = (): NoveltyRow => ({ id: newId(), feature: '', statuses: {} })
 export const blankFinding = (): Finding => ({ id: newId(), where: '', problem: '', request: '', citations: [] })
+export const DEFAULT_CASE_YEAR = '2026'
+export const DEFAULT_CASE_NUMBER = 'MX/' + DEFAULT_CASE_YEAR + '/000123'
+export const OFFICE_SUBJECTS = ['Se informa 1er requisito de fondo.', 'Se informa 2º requisito de fondo.'] as const
+const caseYearPattern = /^(MX\/(?:[A-Z]\/)?)(\d{4})(?=\/)/i
+export const caseYear = (number: string) => caseYearPattern.exec(number.trim())?.[2] || ''
+export function changeCaseYear(number: string, year: string) {
+  if (!/^\d{4}$/.test(year) || !caseYear(number)) return number
+  return number.trim().replace(caseYearPattern, (_match, prefix: string) => prefix + year)
+}
+export function normalizeCaseNumber(number: string) {
+  return number.trim().replace(/^(MX\/(?:[A-Z]\/)?\d{4}\/)(\d{1,5})$/i,
+    (_match, prefix: string, code: string) => prefix + code.padStart(6, '0'))
+}
 export function blankCase(): Case {
   const chapters = {} as Case['chapters']
   for (const [id] of CHAPTERS) chapters[id] = { enabled: false, findings: [] }
-  return { version: 1, meta: { number: '', date: '', title: '', applicant: '', subject: '', issued: '', intro: '', examined: '', sign: '' }, docs: [], strategy: [], novelty: [], chapters, citations: [], introCitations: [], report: { scope: '', classification: '', databases: '', queries: '', closing: '' } }
+  return { version: 1, meta: { number: DEFAULT_CASE_NUMBER, date: '', title: '', applicant: '', subject: OFFICE_SUBJECTS[0], issued: '', intro: '', examined: '', sign: '' }, docs: [], strategy: [], novelty: [], chapters, citations: [], introCitations: [], report: { scope: '', classification: '', databases: '', queries: '', closing: '' } }
 }
 const asObject = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {}
 const asArray = (v: unknown): unknown[] => Array.isArray(v) ? v.slice(0, 400) : []
@@ -53,6 +66,7 @@ export function restoreCase(raw: unknown): Case | null {
   if (data.version !== 1) return null
   const out = blankCase()
   out.meta = textFields(out.meta, data.meta)
+  if (!out.meta.subject.trim()) out.meta.subject = OFFICE_SUBJECTS[0]
   out.report = textFields(out.report, data.report)
   out.docs = unique(asArray(data.docs).map(item => {
     const d = asObject(item), id = ref(d.id)
