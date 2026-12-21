@@ -17,7 +17,7 @@ const tabs = [
 type Tab = (typeof tabs)[number]['id']
 type Engine = 'espacenet' | 'wipo'
 
-function QueryCard({ variant, index, engine, copied, onCopy }: {
+function QueryRow({ variant, index, engine, copied, onCopy }: {
   variant: SearchVariant
   index: number
   engine: Engine
@@ -28,29 +28,30 @@ function QueryCard({ variant, index, engine, copied, onCopy }: {
   const query = wipo ? variant.wipo_query : variant.query
   const key = `${engine}-${index}-${query}`
   return (
-    <details className="pc-query group">
-      <summary className="pc-query-heading list-none cursor-pointer items-center gap-2 [&::-webkit-details-marker]:hidden">
-        <div className="pc-query-label"><ChevronRight size={15} aria-hidden="true" className="shrink-0 group-open:rotate-90" /><span className="pc-query-number">{String(index + 1).padStart(2, '0')}</span><h4>{variant.name}</h4></div>
-        <span className="pc-pill">{variant.text_concepts} {variant.text_concepts === 1 ? 'concepto' : 'conceptos'}</span>
-      </summary>
-      <p className="pc-muted pc-query-included"><strong>Incluye:</strong> {variant.included}</p>
-      {query
-        ? <pre className="pc-query-code">{query}</pre>
-        : <p className="pc-message pc-warning">{variant.note}</p>}
-      <div className="pc-query-actions">
-        <button type="button" className="pc-button pc-primary" disabled={!query}
-          aria-label={`Copiar consulta ${index + 1}`} onClick={() => onCopy(query, key)}>
-          {copied === key ? <Check size={16} aria-hidden="true" /> : <ClipboardCopy size={16} aria-hidden="true" />}
-          {copied === key ? 'Copiado' : 'Copiar consulta'}
-        </button>
-        <a href={wipo ? variant.wipo_url : variant.url} target="_blank" rel="noopener noreferrer" className="pc-button">
-          {wipo ? 'Abrir PATENTSCOPE' : 'Buscar en Espacenet'} <ArrowUpRight size={16} aria-hidden="true" />
-        </a>
+    <li className="grid min-w-0 gap-2 py-3 first:pt-0 last:pb-0 sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-4">
+      <div className="min-w-0">
+        <div className="pc-query-heading">
+          <div className="pc-query-label"><span className="pc-query-number">{String(index + 1).padStart(2, '0')}</span><h4>{variant.name}</h4></div>
+          <span className="pc-pill">{variant.text_concepts} {variant.text_concepts === 1 ? 'concepto' : 'conceptos'}</span>
+        </div>
+        <p className="pc-muted mt-1 break-words">{variant.included}</p>
+        {variant.omitted && <p className="pc-muted mt-1 break-words"><strong>Omite:</strong> {variant.omitted}</p>}
       </div>
-      {variant.omitted && <details className="pc-query-omitted">
-        <summary>Conceptos omitidos</summary><p className="pc-muted">{variant.omitted}</p>
-      </details>}
-    </details>
+      <div className="pc-query-actions sm:justify-end sm:self-start">
+        <button type="button" className="pc-button" disabled={!query}
+          aria-label={`${copied === key ? 'Copiada' : 'Copiar consulta'} ${index + 1}`} onClick={() => onCopy(query, key)}>
+          {copied === key ? <Check size={16} aria-hidden="true" /> : <ClipboardCopy size={16} aria-hidden="true" />}
+          {copied === key ? 'Copiado' : 'Copiar'}
+        </button>
+        {query && <a href={wipo ? variant.wipo_url : variant.url} target="_blank" rel="noopener noreferrer" className="pc-button pc-primary"
+          aria-label={`${wipo ? 'Abrir PATENTSCOPE para la consulta' : 'Buscar en Espacenet la consulta'} ${index + 1}`}>
+          {wipo ? 'Abrir PATENTSCOPE' : 'Buscar en Espacenet'} <ArrowUpRight size={16} aria-hidden="true" />
+        </a>}
+      </div>
+      {query
+        ? <pre className="pc-query-code my-0! max-h-none! sm:col-span-2">{query}</pre>
+        : <p className="pc-message pc-warning sm:col-span-2">{variant.note}</p>}
+    </li>
   )
 }
 
@@ -219,7 +220,7 @@ export default function App() {
               {engine === 'wipo' && <p className="pc-muted pc-wipo-note">Copia la consulta en la búsqueda avanzada de PATENTSCOPE. El enlace abre el portal sin ejecutarla.</p>}
               <span className="sr-only" role="status">{copied ? 'Consulta copiada al portapapeles.' : ''}</span>
               {variants.length
-                ? <div className="pc-query-list">{variants.map((variant, index) => <QueryCard key={variant.query} variant={variant} index={index} engine={engine} copied={copied} onCopy={(query, key) => void copyQuery(query, key)} />)}</div>
+                ? <ol aria-label="Combinaciones de búsqueda" className="mt-3 divide-y divide-[var(--pc-border)]">{variants.map((variant, index) => <QueryRow key={variant.query} variant={variant} index={index} engine={engine} copied={copied} onCopy={(query, key) => void copyQuery(query, key)} />)}</ol>
                 : <div className="pc-empty"><Search size={22} aria-hidden="true" /><p>Las consultas aparecen cuando incluyes al menos un concepto de texto completo, título, resumen u otro campo textual.</p></div>}
             </section>
           </div>
