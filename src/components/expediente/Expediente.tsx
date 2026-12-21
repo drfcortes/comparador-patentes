@@ -10,16 +10,16 @@ import { caseBackupName, exportCase, saveBlob } from '../../lib/expediente/expor
 
 const fieldStyle = 'min-w-0 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-500 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20'
 const lightBtn = 'inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:cursor-not-allowed disabled:opacity-50'
-const primaryBtn = 'inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-800 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-teal-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:cursor-not-allowed disabled:opacity-50'
+const primaryBtn = 'inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#40592e] px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#2b4223] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:cursor-not-allowed disabled:opacity-50'
 const subtle = 'text-xs leading-relaxed text-slate-600'
 const choice = 'flex min-w-0 items-start gap-2 text-sm text-slate-800'
 const card = 'rounded-xl border border-slate-200 bg-white p-4 sm:p-5'
 const summaryStyle = 'cursor-pointer rounded-lg text-sm font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700'
 const tools = [
-  { id: 'estrategia', title: 'Estrategia', export: 'Excel', icon: FileSpreadsheet },
-  { id: 'novedad', title: 'Novedad', export: 'Excel', icon: ClipboardCheck },
-  { id: 'oficio', title: 'Oficio', export: 'Word', icon: FileText },
-  { id: 'informe', title: 'Informe', export: 'PDF', icon: BookOpen },
+  { id: 'estrategia', title: 'Tabla de estrategia', export: 'Excel', icon: FileSpreadsheet },
+  { id: 'novedad', title: 'Tabla de novedad', export: 'Excel', icon: ClipboardCheck },
+  { id: 'oficio', title: 'Redactar oficio', export: 'Word', icon: FileText },
+  { id: 'informe', title: 'Informe de búsqueda', export: 'PDF', icon: BookOpen },
 ] as const
 
 function Field({ label, value, onChange, lines, type = 'text', placeholder, maxLength }: {
@@ -115,9 +115,8 @@ export function Expediente() {
   return <section aria-labelledby="expediente-title" className="min-w-0 space-y-4">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
-        <p className="text-xs font-semibold text-teal-800">Documentos de trabajo</p>
-        <h2 id="expediente-title" className="text-xl font-bold text-slate-950 sm:text-2xl">Machotes del expediente</h2>
-        <p className={subtle}>Captura los datos generales y los documentos D una vez. Los borradores se guardan en este navegador.</p>
+        <h2 id="expediente-title" className="text-xl font-bold text-slate-950 sm:text-2xl">Mi entrega</h2>
+        <p className={subtle}>Elige un documento para empezar. Tu borrador se guarda en este navegador.</p>
       </div>
       <details className="relative">
         <summary className={summaryStyle + ' border border-slate-300 bg-white px-3 py-2'}>Respaldo local</summary>
@@ -134,6 +133,16 @@ export function Expediente() {
         </div>
       </details>
     </div>
+    <nav aria-label="Documentos de mi entrega" className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+      {tools.map(({ id, title, export: format, icon: Icon }) => (
+        <button key={id} type="button" aria-pressed={active === id}
+          onClick={() => { setActive(id); setError(''); setNotice('') }}
+          className="flex min-h-16 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-[#d9dfca] bg-[#fffef9] px-2.5 py-2 text-left text-[#283523] hover:border-[#7b9055] aria-pressed:border-[#7b9055] aria-pressed:bg-[#eef2d6] sm:flex-nowrap sm:px-3">
+          <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-[#f1edcf] text-[#40592e]"><Icon size={17} aria-hidden="true" /></span>
+          <span className="min-w-0"><span className="block text-xs font-bold sm:text-sm">{title}</span><span className="block text-xs text-[#53604b]">{format}</span></span>
+        </button>
+      ))}
+    </nav>
     {storageError && <p role="alert" className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">El navegador no pudo guardar los cambios. Descarga un respaldo antes de salir.</p>}
     <details className={card}>
       <summary className={summaryStyle}>{data.meta.number.trim() ? 'Datos de ' + data.meta.number : 'Datos del expediente'}</summary>
@@ -176,11 +185,7 @@ export function Expediente() {
     </details>
     <div className={card + ' space-y-4'}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <nav aria-label="Machotes disponibles" className="flex max-w-full flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
-          {tools.map(({ id, title, icon: Icon }) => <button key={id} type="button" aria-pressed={active === id} onClick={() => { setActive(id); setError(''); setNotice('') }} className={'flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-teal-800 sm:px-3 ' + (active === id ? 'bg-white text-teal-900 shadow-sm' : 'text-slate-600 hover:bg-white/75')}>
-            <Icon size={15} aria-hidden="true" />{title}
-          </button>)}
-        </nav>
+        <h3 className="text-base font-bold text-[#2b4223]">{exporting.title}</h3>
         <button type="button" disabled={busy || Boolean(validation)} onClick={() => void generate()} className={primaryBtn}><ArrowDownToLine size={16} aria-hidden="true" />{busy ? 'Preparando…' : 'Descargar ' + exporting.export}</button>
       </div>
       {validation && <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{validation}</p>}
