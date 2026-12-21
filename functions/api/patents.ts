@@ -3,9 +3,17 @@ import { SaxesParser } from 'saxes'
 interface Env { EPO_OPS_KEY?: string; EPO_OPS_SECRET?: string; PATENTS_API_KEY?: string }
 const ops = 'https://ops.epo.org/3.2'
 const published = /^[A-Z]{2}[0-9]{3,16}[A-Z][0-9]{0,2}$/
-const json = (data: unknown, status = 200) => Response.json(data, {
-  status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
+const json = (data: unknown, status = 200, quota?: Record<string,string>) => Response.json(data, {
+  status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...quota },
 })
+type ReportQuota = (headers: Headers) => void
+export function opsQuotaHeaders(headers: Headers, checkedAt = Date.now()) {
+  const names = { used: 'X-OPS-Weekly-Used-Bytes', exhausted: 'X-OPS-Weekly-Exhausted', checked: 'X-OPS-Quota-Checked-At' }
+  const raw = headers.get('X-RegisteredQuotaPerWeek-Used')?.trim()
+  const numeric = raw && /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? String(Number(raw)) : undefined
+  const exhausted = headers.get('X-Rejection-Reason')?.trim().toLowerCase() === 'registeredquotaperweek'
+  return { [names.checked]: String(checkedAt), ...(numeric !== undefined ? { [names.used]: numeric } : {}), ...(exhausted ? { [names.exhausted]: '1' } : {}) }
+}
 class ServiceError extends Error {
   constructor(message: string, public status = 502) { super(message) }
 }
@@ -93,13 +101,14 @@ export function parseOpsClaims(xml: string, publicationNumber: string): string {
 }
 
 // Use a request-local controller so the deadline covers the body as well.
-async function fetchOps(path: string, init: RequestInit, limit: number, waitMs: number, stage: 'token' | 'claims' | 'search') {
+async function fetchOps(path: string, init: RequestInit, limit: number, waitMs: number, stage: 'token' | 'claims' | 'search', report?: ReportQuota) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), waitMs)
   try {
     const response = await fetch(ops + path, { ...init, redirect: 'manual', signal: controller.signal })
     // Reject redirects without forwarding OPS credentials to another endpoint.
     if ([301, 302, 303, 307, 308].includes(response.status)) throw new ServiceError('La EPO devolvió una redirección no esperada.')
+    report?.(response.headers)
     return { status: response.status, ok: response.ok, body: response.ok ? await readLimited(response, limit) : '' }
   } catch (error) {
     if (error instanceof ServiceError) throw error
@@ -195,7 +204,7 @@ export function parseOpsSearch(xml: string) {
   return { total, rangeEnd, candidates: [...rows.values()] }
 }
 
-async function searchOps(input: { groups?: unknown; before?: unknown; start?: unknown }, env: Required<Env>) {
+async function searchOps(input: { groups?: unknown; before?: unknown; start?: unknown }, env: Required<Env>, report: ReportQuota) {
   const query = buildOpsSearch(input.groups, input.before)
   const start = input.start
   if (typeof start !== 'number' || !Number.isInteger(start) || start < 1 || start > 2000)
@@ -204,7 +213,7 @@ async function searchOps(input: { groups?: unknown; before?: unknown; start?: un
   const auth = await token(env.EPO_OPS_KEY, env.EPO_OPS_SECRET)
   const response = await fetchOps('/rest-services/published-data/search?' + new URLSearchParams({ q: query, Range: start + '-' + end }), {
     headers: { Authorization: 'Bearer ' + auth, Accept: 'application/xml', 'X-OPS-Range': start + '-' + end },
-  }, 256_000, 15_000, 'search')
+  }, 256_000, 15_000, 'search', report)
   if (response.status === 404) return { query, start, total: 0, candidates: [], next: null }
   if (!response.ok) throw opsFailure(response.status)
   let page: ReturnType<typeof parseOpsSearch>
@@ -221,29 +230,32 @@ export async function onRequestPost({ request, env }: { request: Request; env: E
     return json({ error: 'La consulta de EPO OPS aún no está configurada.' }, 503)
   if (request.headers.get('X-Patents-Key') !== env.PATENTS_API_KEY)
     return json({ error: 'Introduce la clave de acceso del comparador. No uses aquí las credenciales de la EPO.' }, 401)
+  let quota: Record<string,string> | undefined
+  const report = (headers: Headers) => { quota = opsQuotaHeaders(headers) }
+  const respond = (data: unknown, status = 200) => json(data, status, quota)
   try {
     let input: { numbers?: unknown; mode?: unknown; groups?: unknown; before?: unknown; start?: unknown }
     try { input = JSON.parse(await readLimited(request, 20_000)) as typeof input }
-    catch (e) { if (e instanceof ServiceError) throw e; return json({ error: 'Solicitud inválida.' }, 400) }
-    if (input?.mode === 'search') return json(await searchOps(input, {
+    catch (e) { if (e instanceof ServiceError) throw e; return respond({ error: 'Solicitud inválida.' }, 400) }
+    if (input?.mode === 'search') return respond(await searchOps(input, {
       EPO_OPS_KEY: env.EPO_OPS_KEY, EPO_OPS_SECRET: env.EPO_OPS_SECRET, PATENTS_API_KEY: env.PATENTS_API_KEY,
-    }))
+    }, report))
     const raw: unknown = Array.isArray(input?.numbers) && input.numbers.length === 1 ? input.numbers[0] : null
     const number = typeof raw === 'string' && raw.length <= 45 ? raw.toUpperCase().replace(/[.\s-]+/g, '') : ''
-    if (!published.test(number)) return json({ error: 'Escribe un número completo con su código de publicación, por ejemplo EP1000000A1.' }, 400)
+    if (!published.test(number)) return respond({ error: 'Escribe un número completo con su código de publicación, por ejemplo EP1000000A1.' }, 400)
     const path = number.replace(/^([A-Z]{2})(\d+)([A-Z]\d{0,2})$/, '$1.$2.$3')
     const auth = await token(env.EPO_OPS_KEY, env.EPO_OPS_SECRET)
     const response = await fetchOps('/rest-services/published-data/publication/docdb/' + path + '/claims', {
       headers: { Authorization: 'Bearer ' + auth, Accept: 'application/xml' },
-    }, 2_000_000, 15_000, 'claims')
-    if (response.status === 404) return json({ results: [], manualFallback: true })
+    }, 2_000_000, 15_000, 'claims', report)
+    if (response.status === 404) return respond({ results: [], manualFallback: true })
     if (!response.ok) throw opsFailure(response.status)
     let claims: string
     try { claims = parseOpsClaims(response.body, number) } catch {
       throw new ServiceError('La EPO respondió, pero el comparador no pudo leer el XML de las reivindicaciones.')
     }
-    return json({ results: claims ? [{ publication_number: number, title: '', claims }] : [], manualFallback: !claims })
+    return respond({ results: claims ? [{ publication_number: number, title: '', claims }] : [], manualFallback: !claims })
   } catch (error) {
-    return json({ error: error instanceof ServiceError && error.status !== 413 ? error.message : error instanceof ServiceError ? 'El texto excede el tamaño permitido.' : 'La consulta a la EPO no se completó. Puedes cargar las reivindicaciones manualmente.' }, error instanceof ServiceError ? error.status : 502)
+    return respond({ error: error instanceof ServiceError && error.status !== 413 ? error.message : error instanceof ServiceError ? 'El texto excede el tamaño permitido.' : 'La consulta a la EPO no se completó. Puedes cargar las reivindicaciones manualmente.' }, error instanceof ServiceError ? error.status : 502)
   }
 }

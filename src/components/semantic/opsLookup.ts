@@ -14,11 +14,23 @@ export function publicationLink(number: string) {
   return base + '?CC=' + n.slice(0, 2) + '&NR=' + n.slice(2) + '&FT=D'
 }
 
-export async function requestOpsClaims(number: string, accessKey: string, signal: AbortSignal): Promise<LookupResult> {
+export type OpsQuotaReading = { used?: number; exhausted: boolean; checkedAt: number }
+
+export function quotaFromResponse(headers: Headers): OpsQuotaReading | undefined {
+  const time = headers.get('X-OPS-Quota-Checked-At')
+  if (!time || !/^\d+$/.test(time) || !Number.isSafeInteger(Number(time)) || Number(time) > 8.64e15) return undefined
+  const bytes = headers.get('X-OPS-Weekly-Used-Bytes')
+  return { checkedAt: Number(time), used: bytes && /^\d+$/.test(bytes) && Number.isSafeInteger(Number(bytes)) ? Number(bytes) : undefined,
+    exhausted: headers.get('X-OPS-Weekly-Exhausted') === '1' }
+}
+
+export async function requestOpsClaims(number: string, accessKey: string, signal: AbortSignal, receiveQuota?: (reading: OpsQuotaReading) => void): Promise<LookupResult> {
   const response = await fetch('/api/patents', {
     method: 'POST', signal, headers: { 'Content-Type': 'application/json', 'X-Patents-Key': accessKey },
     body: JSON.stringify({ numbers: [number.trim()] }),
   })
+  const quota = quotaFromResponse(response.headers)
+  if (quota) receiveQuota?.(quota)
   let data: { error?: unknown; results?: unknown } | undefined
   try { data = await response.json() as typeof data } catch {
     if (signal.aborted) throw new DOMException('Consulta cancelada.', 'AbortError')

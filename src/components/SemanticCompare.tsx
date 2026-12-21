@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { ArrowUpRight, CircleHelp, Download, FileText, GitCompareArrows, KeyRound, LoaderCircle, Plus, Square, Trash2, Upload } from 'lucide-react'
 import type { ClaimDoc, Comparison, RunMessage, RunOutput, RunRequest } from './semantic/comparison'
-import { normalizePublication, publicationLink, requestOpsClaims, type RetrievedClaims } from './semantic/opsLookup'
+import { normalizePublication, publicationLink, quotaFromResponse, requestOpsClaims, type OpsQuotaReading, type RetrievedClaims } from './semantic/opsLookup'
 import type { SearchConcept, SearchField } from '../utils/strategy'
 
 const STORE = 'comparador-documentos-semanticos-v2'
@@ -83,11 +83,13 @@ function designOpsPlan(concepts: SearchConcept[], exact: boolean): { plans: OpsP
     signature }
 }
 
-async function requestOpsPage(plan: OpsPlan, before: string, key: string, signal: AbortSignal) {
+async function requestOpsPage(plan: OpsPlan, before: string, key: string, signal: AbortSignal, receiveQuota: (reading: OpsQuotaReading) => void) {
   const response = await fetch('/api/patents', {
     method:'POST', signal, headers:{ 'Content-Type':'application/json','X-Patents-Key':key },
     body:JSON.stringify({ mode:'search', groups:plan.groups, start:plan.start, before }),
   })
+  const quota = quotaFromResponse(response.headers)
+  if (quota) receiveQuota(quota)
   const data = await response.json().catch(() => null)
   if (!response.ok) throw new Error(typeof data?.error === 'string' ? data.error : 'No se pudo buscar en OPS.')
   if (!Array.isArray(data?.candidates) || !Number.isSafeInteger(data.total) || data.total < 0 || typeof data.query !== 'string' ||
@@ -101,9 +103,9 @@ async function requestOpsPage(plan: OpsPlan, before: string, key: string, signal
     }).slice(0,batchSize) as Pick<Candidate,'publication_number'|'date'>[] }
 }
 
-function StrategyDiscovery({ concepts, exact, application, apiKey, docs, add, askKey }: {
+function StrategyDiscovery({ concepts, exact, application, apiKey, docs, add, askKey, receiveQuota }: {
   concepts: SearchConcept[]; exact: boolean; application: string; apiKey: string; docs: ClaimDoc[]
-  add: (row: RetrievedClaims) => void; askKey: () => void
+  add: (row: RetrievedClaims) => void; askKey: () => void; receiveQuota: (reading: OpsQuotaReading) => void
 }) {
   const [before,setBefore] = useState('')
   const [progress,setProgress] = useState('')
@@ -169,7 +171,7 @@ function StrategyDiscovery({ concepts, exact, application, apiKey, docs, add, as
           const idx=current.turn%plans.length
           const plan=plans[idx]
           if(plan.start!==null){
-            const response=await requestOpsPage(plan,current.before,apiKey,controller.signal)
+            const response=await requestOpsPage(plan,current.before,apiKey,controller.signal,receiveQuota)
             plan.start=response.next; plan.total=response.total; plan.query=response.query
             collected.push({idx,rows:response.candidates})
             // Preserve pages even if the next search stalls; only send claims on user-requested batches.
@@ -205,7 +207,7 @@ function StrategyDiscovery({ concepts, exact, application, apiKey, docs, add, as
             current.reviewed.set(row.publication_number,hit)
             if(hit) entries.push(hit)
           }else{
-            const result=await requestOpsClaims(row.publication_number,apiKey,controller.signal)
+            const result=await requestOpsClaims(row.publication_number,apiKey,controller.signal,receiveQuota)
             current.reviewed.set(row.publication_number,result.kind==='found'?result.entry:null)
             if(claimsCache.current.size>=72) claimsCache.current.delete(claimsCache.current.keys().next().value!)
             claimsCache.current.set(row.publication_number,result.kind==='found'?result.entry:null)
@@ -278,10 +280,43 @@ function StrategyDiscovery({ concepts, exact, application, apiKey, docs, add, as
   </section>
 }
 
+const weeklyFreeBytes = 4_000_000_000
+function readableQuota(bytes: number) {
+  return bytes >= 1_000_000_000 ? (bytes/1_000_000_000).toLocaleString('es-MX',{maximumFractionDigits:3}) + ' GB' :
+    bytes >= 1_000_000 ? (bytes/1_000_000).toLocaleString('es-MX',{maximumFractionDigits:2}) + ' MB' :
+    bytes >= 1000 ? (bytes/1000).toLocaleString('es-MX',{maximumFractionDigits:1}) + ' KB' : bytes + ' B'
+}
+function OpsQuotaMeter({ current, lastKnown }: { current?: OpsQuotaReading; lastKnown?: OpsQuotaReading }) {
+  const used = lastKnown?.used
+  const remaining = used === undefined ? undefined : Math.max(0,weeklyFreeBytes-used)
+  const percent = used === undefined ? undefined : Math.min(100,used/weeklyFreeBytes*100)
+  const alert = !!current?.exhausted || (percent ?? 0) >= 95
+  const stale = current && lastKnown && current.checkedAt !== lastKnown.checkedAt
+  return <div className="mt-2 space-y-1 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface)] p-2 text-xs">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-2"><strong>Cuota semanal de OPS</strong>
+      <a className="pc-link" href="https://www.epo.org/en/service-support/ordering/fair-use" target="_blank" rel="noopener noreferrer">4 GB gratis</a></div>
+    <div role="status">
+      {used !== undefined && remaining !== undefined && <p>{stale ? 'Última lectura: ' : ''}{readableQuota(used)} usados · {readableQuota(remaining)} disponibles del límite gratuito.</p>}
+      {!current && <p className="text-slate-600">Se actualiza al consultar OPS. Comparar textos pegados no consume cuota.</p>}
+      {current?.used === undefined && current && <p className="text-slate-600">OPS no informó el uso semanal en la última consulta.</p>}
+      {current?.exhausted && <p className="font-semibold text-rose-900">La EPO indicó que se agotó la cuota semanal. Todavía puedes comparar texto ingresado manualmente.</p>}
+      {!current?.exhausted && (percent ?? 0) >= 80 && !stale && <p className={alert ? 'text-rose-900' : 'text-amber-900'}>Estás cerca del límite gratuito.</p>}
+    </div>
+    {percent !== undefined && <progress className={'block h-2 w-full ' + (alert ? 'accent-rose-700' : percent >= 80 ? 'accent-amber-600' : 'accent-[#40592e]')}
+      aria-label="Porcentaje de cuota semanal gratuita de OPS utilizado" value={percent} max={100} />}
+    {lastKnown && <p className="text-slate-600">Lectura de la EPO: {new Date(lastKnown.checkedAt).toLocaleString('es-MX',{dateStyle:'short',timeStyle:'short'})}.</p>}
+  </div>
+}
+
 export function SemanticCompare({ concepts = [], exact = false }: { concepts?: SearchConcept[]; exact?: boolean }) {
   const [application, setApplication] = useState(() => { try { return localStorage.getItem(APPLICATION) || '' } catch { return '' } })
   const [docs, setDocs] = useState<ClaimDoc[]>(loadDocs)
   const [apiKey, setApiKey] = useState('')
+  const [quotaStatus, setQuotaStatus] = useState<{ current?: OpsQuotaReading; lastKnown?: OpsQuotaReading }>({})
+  function receiveQuota(reading: OpsQuotaReading) {
+    setQuotaStatus(prior => prior.current && prior.current.checkedAt > reading.checkedAt ? prior :
+      { current: reading, lastKnown: reading.used === undefined ? prior.lastKnown : reading })
+  }
   const [rowNotices, setRowNotices] = useState<Record<string, Notice | undefined>>({})
   const [loading, setLoading] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
@@ -401,7 +436,7 @@ export function SemanticCompare({ concepts = [], exact = false }: { concepts?: S
       }
     }, 31000)
     try {
-      const response = await requestOpsClaims(doc.number, apiKey, controller.signal)
+      const response = await requestOpsClaims(doc.number, apiKey, controller.signal, receiveQuota)
       if (!stillCurrent()) return
       if (response.kind === 'empty') { show(doc.id, { kind: 'warning', text: response.message }); return }
       const found = response.entry
@@ -488,8 +523,9 @@ export function SemanticCompare({ concepts = [], exact = false }: { concepts?: S
             <input type="password" autoComplete="off" ref={keyField} className={input + ' min-w-40 flex-1'} value={apiKey} onChange={e => setApiKey(e.target.value)} />
           </label>
           <p className="mt-1 text-xs text-slate-600">Solo para consultar la EPO. No es la contraseña de la EPO.</p>
+          <OpsQuotaMeter current={quotaStatus.current} lastKnown={quotaStatus.lastKnown} />
         </div>
-        {docs.length === 0 && <p className="rounded-lg border border-dashed border-slate-300 px-3 py-4 text-center text-sm text-slate-600">Agrega D1 para consultar una publicación o pegar sus reivindicaciones.</p>}
+        {docs.length === 0 && <p className="rounded-lg border border-dashed border-slate-300 px-3 py-4 text-center text-sm text-slate-600">Si ya encontraste un documento, agrega D1 y pega sus reivindicaciones o carga un TXT. Puedes comparar sin usar OPS.</p>}
         {docs.map((doc, index) => {
           const number = index + 1
           const link = publicationLink(doc.number)
@@ -522,7 +558,7 @@ export function SemanticCompare({ concepts = [], exact = false }: { concepts?: S
       </section>
     </div>
 
-    <StrategyDiscovery concepts={concepts} exact={exact} application={application} apiKey={apiKey} docs={docs} askKey={() => keyField.current?.focus()} add={row => {
+    <StrategyDiscovery concepts={concepts} exact={exact} application={application} apiKey={apiKey} docs={docs} receiveQuota={receiveQuota} askKey={() => keyField.current?.focus()} add={row => {
       setDocs(previous => previous.some(doc=>normalizePublication(doc.number)===row.publication_number) ? previous :
         [...previous,{id:crypto.randomUUID(),number:row.publication_number,claims:row.claims,source:'EPO OPS'}])
       resetComparison()

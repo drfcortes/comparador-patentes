@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { onRequestPost, parseOpsClaims } from '../functions/api/patents'
+import { buildOpsSearch, onRequestPost, parseOpsClaims, parseOpsSearch } from '../functions/api/patents'
 
 const xml = `<ops:world-patent-data xmlns:ops="http://ops.epo.org" xmlns:ftxt="http://www.epo.org/fulltext">
 <ftxt:fulltext-document><bibliographic-data><publication-reference>
@@ -52,4 +52,60 @@ it('uses a Cloudflare-compatible redirect mode and never follows redirects with 
   expect(fetch.mock.calls).toHaveLength(1)
   expect(fetch.mock.calls[0][1].redirect).toBe('manual')
   expect((await r.json()).error).toMatch(/redirección/)
+})
+
+const opsPage = `<ops:world-patent-data xmlns:ops="http://ops.epo.org" xmlns="http://www.epo.org/exchange">
+<ops:biblio-search total-result-count="21"><ops:range begin="1" end="12"/><ops:search-result>
+<ops:publication-reference><document-id document-id-type="docdb"><country>EP</country><doc-number>1000000</doc-number><kind>A1</kind><date>20000510</date></document-id></ops:publication-reference>
+<ops:publication-reference><document-id document-id-type="docdb"><country>EP</country><doc-number>1000000</doc-number><kind>A1</kind><date>20000510</date></document-id></ops:publication-reference>
+<ops:publication-reference><document-id document-id-type="epodoc"><doc-number>WO0123456</doc-number></document-id><document-id document-id-type="docdb"><country>WO</country><doc-number>0123456</doc-number><kind>A2</kind></document-id></ops:publication-reference>
+</ops:search-result></ops:biblio-search></ops:world-patent-data>`
+const groups=[{field:'ta',terms:['distal tibia','fixation plate']},{field:'cpc',terms:['A61B17/80']}]
+const searchReq=(body:object,key='app-only')=>new Request('https://example.com/api/patents',{
+  method:'POST',headers:{'X-Patents-Key':key},body:JSON.stringify({mode:'search',groups,start:1,...body}),
+})
+it('uses OR within the concept and AND with classes and before date',()=>{
+  expect(buildOpsSearch(groups,'2025-01-01')).toBe('(ta all "distal tibia" OR ta all "fixation plate") AND (cpc="A61B17/80") AND pd < "20250101"')
+  expect(()=>buildOpsSearch(groups,'2026-02-31')).toThrow()
+  expect(()=>buildOpsSearch([{field:'claims',terms:['x']}],null)).toThrow()
+  expect(()=>buildOpsSearch([{field:'ti',terms:['x" OR pn="EP1234']}],null)).toThrow()
+})
+it('keeps exact DOCDB kind codes, deduplicates, reads the range and does not assume dates',()=>{
+  expect(parseOpsSearch(opsPage)).toMatchObject({total:21,rangeEnd:12,candidates:[
+    {publication_number:'EP1000000A1',date:'2000-05-10'},{publication_number:'WO0123456A2',date:''},
+  ]})
+  expect(()=>parseOpsSearch('<unrelated/>')).toThrow()
+})
+it('runs only the table query, not private claim text; the UI can request the next page',async()=>{
+  const fetch=vi.fn().mockResolvedValueOnce(Response.json({access_token:'demo',expires_in:300}))
+    .mockResolvedValueOnce(new Response(opsPage)).mockResolvedValueOnce(new Response(null,{status:429}))
+  vi.stubGlobal('fetch',fetch)
+  const staged={...env,EPO_OPS_KEY:'search-test'}
+  expect((await onRequestPost({request:searchReq({},'wrong'),env:staged})).status).toBe(401)
+  expect((await onRequestPost({request:searchReq({start:2001}),env:staged})).status).toBe(400)
+  expect(fetch).toHaveBeenCalledTimes(0)
+  const response=await onRequestPost({request:searchReq({application:'PRIVATE_KNOWN_ONLY_TO_BROWSER'}),env:staged})
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({start:1,next:13,total:21})
+  expect(fetch.mock.calls[1][0]).not.toContain('PRIVATE_KNOWN_ONLY_TO_BROWSER')
+  expect(fetch.mock.calls[1][1].headers['X-OPS-Range']).toBe('1-12')
+  expect((await onRequestPost({request:searchReq({start:13}),env:staged})).status).toBe(503)
+  expect(fetch.mock.calls[2][1].headers['X-OPS-Range']).toBe('13-24')
+})
+
+it('forwards account quota for an OPS page and denial, but not from an unauthorized request', async()=>{
+  const fetch=vi.fn().mockResolvedValueOnce(Response.json({access_token:'example',expires_in:300}))
+    .mockResolvedValueOnce(new Response(opsPage,{headers:{'X-RegisteredQuotaPerWeek-Used':'12345678'}}))
+    .mockResolvedValueOnce(new Response(null,{status:403,headers:{'X-Rejection-Reason':'RegisteredQuotaPerWeek'}}))
+  vi.stubGlobal('fetch',fetch)
+  const scoped={...env,EPO_OPS_KEY:'quota-test'}
+  const denied=await onRequestPost({request:searchReq({},'wrong'),env:scoped})
+  expect(denied.headers.has('X-OPS-Quota-Checked-At')).toBe(false)
+  const page=await onRequestPost({request:searchReq({}),env:scoped})
+  expect(page.headers.get('X-OPS-Weekly-Used-Bytes')).toBe('12345678')
+  expect(page.headers.get('X-OPS-Quota-Checked-At')).toMatch(/^\d+$/)
+  const limit=await onRequestPost({request:req('app-only'),env:scoped})
+  expect(limit.headers.get('X-OPS-Weekly-Exhausted')).toBe('1')
+  expect(limit.headers.get('X-OPS-Weekly-Used-Bytes')).toBeNull()
+  expect(fetch).toHaveBeenCalledTimes(3)
 })
