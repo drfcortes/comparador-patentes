@@ -1,5 +1,5 @@
 import { lazy, Suspense, useMemo, useRef, useState } from 'react'
-import { AlertCircle, ArrowUpRight, Check, ClipboardCopy, FileText, Files, GitCompareArrows, Plus, Scale, Search, Trash2, Upload } from 'lucide-react'
+import { AlertCircle, ArrowUpRight, Check, ChevronRight, ClipboardCopy, FileText, Files, GitCompareArrows, Plus, Scale, Search, Trash2, Upload } from 'lucide-react'
 import { StrategyEditor } from './components/StrategyEditor'
 import { generateVariants, type SearchOperator, type SearchVariant } from './utils/queryBuilder'
 import { blankConcept, loadStrategy, readStrategyDraft, strategyKey, validateConcepts, type SearchConcept } from './utils/strategy'
@@ -28,11 +28,11 @@ function QueryCard({ variant, index, engine, copied, onCopy }: {
   const query = wipo ? variant.wipo_query : variant.query
   const key = `${engine}-${index}-${query}`
   return (
-    <article className="pc-query">
-      <div className="pc-query-heading">
-        <div className="pc-query-label"><span className="pc-query-number">{String(index + 1).padStart(2, '0')}</span><h4>{variant.name}</h4></div>
+    <details className="pc-query group">
+      <summary className="pc-query-heading list-none cursor-pointer items-center gap-2 [&::-webkit-details-marker]:hidden">
+        <div className="pc-query-label"><ChevronRight size={15} aria-hidden="true" className="shrink-0 group-open:rotate-90" /><span className="pc-query-number">{String(index + 1).padStart(2, '0')}</span><h4>{variant.name}</h4></div>
         <span className="pc-pill">{variant.text_concepts} {variant.text_concepts === 1 ? 'concepto' : 'conceptos'}</span>
-      </div>
+      </summary>
       <p className="pc-muted pc-query-included"><strong>Incluye:</strong> {variant.included}</p>
       {query
         ? <pre className="pc-query-code">{query}</pre>
@@ -50,7 +50,7 @@ function QueryCard({ variant, index, engine, copied, onCopy }: {
       {variant.omitted && <details className="pc-query-omitted">
         <summary>Conceptos omitidos</summary><p className="pc-muted">{variant.omitted}</p>
       </details>}
-    </article>
+    </details>
   )
 }
 
@@ -68,6 +68,7 @@ export default function App() {
   const [loading, setLoading] = useState(false)
   const [operator, setOperator] = useState<SearchOperator>('any')
   const [engine, setEngine] = useState<Engine>('espacenet')
+  const [quickQuery, setQuickQuery] = useState('')
   const [copied, setCopied] = useState<string | null>(null)
   const [storageUnavailable, setStorageUnavailable] = useState(false)
   const importControl = useRef<HTMLInputElement>(null)
@@ -148,12 +149,22 @@ export default function App() {
 
       <main id="comparador-contenido" tabIndex={-1} className="pc-wrap pc-main">
         <section hidden={activeTab !== 'busquedas'} aria-labelledby="search-title">
-          <div className="pc-intro">
-            <div>
-              <p className="pc-kicker">Estrategia de búsqueda</p>
-              <h2 id="search-title">Explora el estado de la técnica</h2>
-              <p className="pc-muted">Combina tus conceptos y prepara consultas para Espacenet y PATENTSCOPE.</p>
+          <div className="mx-auto max-w-[56rem]">
+            <div className="pc-panel">
+              <h2 id="search-title" className="mb-2 text-base font-bold tracking-tight">Buscar patentes</h2>
+              <form className="flex flex-wrap gap-2 sm:flex-nowrap" action="https://worldwide.espacenet.com/patent/search" target="_blank" rel="noopener noreferrer" onSubmit={event => { if (!quickQuery.trim()) event.preventDefault() }}>
+                <input name="q" className="pc-input flex-1 text-sm" aria-label="Consulta rápida de Espacenet" placeholder="Palabras clave, número de publicación o consulta avanzada" autoComplete="off" maxLength={2000} value={quickQuery} onChange={event => setQuickQuery(event.target.value)} />
+                <button type="submit" className="pc-button pc-primary shrink-0" disabled={!quickQuery.trim()}><Search size={16} aria-hidden="true" /> Buscar en Espacenet</button>
+              </form>
             </div>
+            <details className="my-3 rounded-xl border border-[var(--pc-border)] bg-white group/strategy">
+              <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 px-3 text-sm font-bold [&::-webkit-details-marker]:hidden">
+                <ChevronRight size={17} className="shrink-0 group-open/strategy:rotate-90" aria-hidden="true" />
+                Estrategia avanzada
+                <span className="pc-pill ml-auto">{concepts.length} {concepts.length === 1 ? 'concepto' : 'conceptos'}</span>
+              </summary>
+              <div className="border-t border-[var(--pc-border)] p-3">
+          <div className="pc-intro">
             <div className="pc-intro-actions">
               <button type="button" className="pc-button"
                 onClick={() => {
@@ -182,7 +193,7 @@ export default function App() {
           </p>
           {error && <p role="alert" className="pc-message pc-error"><AlertCircle size={18} aria-hidden="true" /> {error}</p>}
           {validationError && <p className="pc-message pc-warning" role="status"><AlertCircle size={18} aria-hidden="true" /> {validationError} Corrígelo para generar consultas.</p>}
-          <div className="pc-search-grid">
+          <div className="grid min-w-0 gap-3">
             <StrategyEditor concepts={concepts} onChange={updateConcepts} onError={setError} />
             <section className="pc-panel pc-results" aria-labelledby="queries-title">
               <header className="pc-panel-heading">
@@ -212,10 +223,14 @@ export default function App() {
                 : <div className="pc-empty"><Search size={22} aria-hidden="true" /><p>Las consultas aparecen cuando incluyes al menos un concepto de texto completo, título, resumen u otro campo textual.</p></div>}
             </section>
           </div>
+              </div>
+            </details>
+          </div>
         </section>
 
         {visited.has('comparacion') && (
           <section hidden={activeTab !== 'comparacion'} aria-label="Comparación de reivindicaciones" className="pc-panel pc-workspace-panel">
+            <p className="pc-muted mb-3">D1, D2 y D3 identifican los documentos de referencia en el orden en que los agregas, no las reivindicaciones.</p>
             <Suspense fallback={pending}><SemanticCompare /></Suspense>
           </section>
         )}
