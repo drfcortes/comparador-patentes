@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { ArrowUpRight, CircleHelp, Download, FileText, GitCompareArrows, KeyRound, LoaderCircle, Plus, Square, Trash2, Upload } from 'lucide-react'
-import type { ClaimDoc, RunMessage, RunOutput, RunRequest } from './semantic/comparison'
-import { publicationLink, requestOpsClaims } from './semantic/opsLookup'
+import type { ClaimDoc, Comparison, RunMessage, RunOutput, RunRequest } from './semantic/comparison'
+import { normalizePublication, publicationLink, requestOpsClaims, type RetrievedClaims } from './semantic/opsLookup'
+import type { SearchConcept, SearchField } from '../utils/strategy'
 
 const STORE = 'comparador-documentos-semanticos-v2'
 const LEGACY_STORE = 'comparador-documentos-semanticos-v1'
@@ -48,7 +49,236 @@ function TextUpload({ label, onFile }: { label: string; onFile: (file: File) => 
   </label>
 }
 
-export function SemanticCompare() {
+type OpsGroup = { field: string; terms: string[]; operator: '=' | 'all' }
+type OpsPlan = { label: string; groups: OpsGroup[]; start: number | null; total?: number; query?: string }
+type Candidate = { publication_number: string; date: string; queries: Set<number> }
+type SearchRun = {
+  plans: OpsPlan[]; candidates: Map<string, Candidate>; reviewed: Map<string, RetrievedClaims | null>
+  ranked: Map<string, Comparison>; application: string; before: string; turn: number; signature: string; limitHit: boolean; applicationLimited?: boolean
+}
+
+const opsField: Record<SearchField, string> = { ti:'ti', ab:'ab', claims:'ta', desc:'ta', ctxt:'ta', ftxt:'ta', nftxt:'ta', cl:'cl', ipc:'ipc', cpc:'cpc' }
+const classFields = new Set(['cl','ipc','cpc'])
+const batchSize = 12
+const maxRetained = 180
+
+function designOpsPlan(concepts: SearchConcept[], exact: boolean): { plans: OpsPlan[]; signature: string } {
+  const signature = JSON.stringify([exact, concepts])
+  const rows = concepts.filter(row => row.enabled && row.terms.some(term => term.trim()))
+  if (!rows.length) throw new Error('Primero agrega o importa palabras clave en Búsquedas → Estrategia avanzada.')
+  if (rows.length > 16) throw new Error('OPS admite aquí hasta 16 conceptos habilitados. Desactiva algunos en tu tabla y vuelve a intentar.')
+  if (rows.some(row => !Object.hasOwn(opsField, row.field))) throw new Error('Revisa los campos de tu tabla.')
+  const optional = rows.filter(row => !row.required && !row.core && !classFields.has(row.field))
+    .sort((a,b) => (Number.isFinite(a.weight) ? a.weight : 0) - (Number.isFinite(b.weight) ? b.weight : 0))
+  const make = (set: SearchConcept[], label: string): OpsPlan => ({
+    label, start: 1, groups: set.map(row => ({ field: opsField[row.field], terms: row.terms.map(term => term.trim()).filter(Boolean), operator: exact ? '=' : 'all' })),
+  })
+  const plans = [make(rows, 'Estrategia completa')]
+  for (const omit of optional.slice(0,2)) {
+    const rest = rows.filter(row => row !== omit)
+    if (rest.some(row => !classFields.has(row.field))) plans.push(make(rest, 'Sin «' + (omit.concept.trim() || omit.terms[0]) + '»'))
+  }
+  const seen = new Set<string>()
+  return { plans: plans.filter(p => { const k = JSON.stringify(p.groups); if (seen.has(k)) return false; seen.add(k); return true }),
+    signature }
+}
+
+async function requestOpsPage(plan: OpsPlan, before: string, key: string, signal: AbortSignal) {
+  const response = await fetch('/api/patents', {
+    method:'POST', signal, headers:{ 'Content-Type':'application/json','X-Patents-Key':key },
+    body:JSON.stringify({ mode:'search', groups:plan.groups, start:plan.start, before }),
+  })
+  const data = await response.json().catch(() => null)
+  if (!response.ok) throw new Error(typeof data?.error === 'string' ? data.error : 'No se pudo buscar en OPS.')
+  if (!Array.isArray(data?.candidates) || !Number.isSafeInteger(data.total) || data.total < 0 || typeof data.query !== 'string' ||
+    !(data.next === null || Number.isInteger(data.next) && data.next > (plan.start ?? 0) && data.next <= 2000))
+    throw new Error('OPS no devolvió una tanda verificable.')
+  return { query:data.query as string,total:data.total as number,next:data.next as number|null,
+    candidates:data.candidates.filter((r: unknown): r is Pick<Candidate,'publication_number'|'date'> => {
+      if (!r || typeof r !== 'object') return false
+      const { publication_number, date } = r as Record<string,unknown>
+      return typeof publication_number === 'string' && /^[A-Z]{2}\d{3,16}[A-Z]\d{0,2}$/.test(publication_number) && typeof date === 'string'
+    }).slice(0,batchSize) as Pick<Candidate,'publication_number'|'date'>[] }
+}
+
+function StrategyDiscovery({ concepts, exact, application, apiKey, docs, add, askKey }: {
+  concepts: SearchConcept[]; exact: boolean; application: string; apiKey: string; docs: ClaimDoc[]
+  add: (row: RetrievedClaims) => void; askKey: () => void
+}) {
+  const [before,setBefore] = useState('')
+  const [progress,setProgress] = useState('')
+  const [error,setError] = useState('')
+  const [busy,setBusy] = useState(false)
+  const [display,setDisplay] = useState<SearchRun | null>(null)
+  const run = useRef<SearchRun>(null)
+  const abort = useRef<AbortController>(null)
+  const engine = useRef<Worker>(null)
+  const sequence = useRef(0)
+  const claimsCache = useRef(new Map<string, RetrievedClaims | null>())
+  useEffect(() => () => { abort.current?.abort(); engine.current?.terminate() }, [])
+  function refresh() { const active = run.current; setDisplay(active ? { ...active } : null) }
+  async function rank(text: string, entries: RetrievedClaims[], controller: AbortController) {
+    if (!engine.current) engine.current = new Worker(new URL('./semantic/compare.worker.ts', import.meta.url),{type:'module'})
+    const w = engine.current
+    const id = ++sequence.current
+    return new Promise<RunOutput>((resolve,reject) => {
+      const finish = () => {
+        w.removeEventListener('message', receive); w.removeEventListener('error', failed)
+        controller.signal.removeEventListener('abort', stop)
+      }
+      const stop = () => { w.postMessage({type:'cancel',id} satisfies RunRequest); finish(); reject(new DOMException('Cancelado','AbortError')) }
+      const failed = () => { finish(); w.terminate(); if (engine.current===w) engine.current=null; reject(new Error('No se pudo iniciar el modelo local. Tus publicaciones recuperadas se conservaron.')) }
+      function receive(event: MessageEvent<RunMessage>) {
+        const msg=event.data
+        if (msg.id!==id) return
+        if (msg.type==='progress') { setProgress(msg.text.startsWith('Comparando D') ? 'Ordenando reivindicaciones en tu navegador…' : msg.text); return }
+        finish()
+        if (msg.type==='error') reject(new Error(msg.text)); else resolve(msg.result)
+      }
+      w.addEventListener('message',receive); w.addEventListener('error',failed)
+      controller.signal.addEventListener('abort',stop,{once:true})
+      try { w.postMessage({type:'run',id,application:text,docs:entries.map(e=>({id:e.publication_number,number:e.publication_number,claims:e.claims}))} satisfies RunRequest) }
+      catch { failed() }
+    })
+  }
+  async function next(reset: boolean) {
+    if (abort.current) return
+    if (!apiKey.trim()) {setError('Escribe la clave de acceso del Comparador.');askKey();return}
+    if (!application.trim()) {setError('Escribe una característica o pega las reivindicaciones en Solicitud en estudio.');return}
+    setError('')
+    if (reset || !run.current) {
+      try { const plan=designOpsPlan(concepts,exact); run.current={...plan,application,before,candidates:new Map(),reviewed:new Map(),ranked:new Map(),turn:0,limitHit:false} }
+      catch(e) {setError(e instanceof Error ? e.message : 'No se pudo leer la tabla.');return}
+    }
+    const current = run.current
+    if (application!==current.application || before!==current.before || JSON.stringify([exact, concepts])!==current.signature) {setError('Cambió el texto, la fecha o la estrategia; usa «Nueva búsqueda» para no mezclar resultados.');return}
+    const controller = new AbortController()
+    abort.current=controller
+    setBusy(true)
+    setProgress('Buscando publicaciones con tu estrategia…')
+    refresh()
+    try {
+      const known = new Map(docs.filter(doc=>doc.source==='EPO OPS' && doc.claims.trim()).map(doc=>[normalizePublication(doc.number),doc.claims]))
+      const remaining = () => [...current.candidates.values()].filter(row=>!current.reviewed.has(row.publication_number))
+      const unranked = [...current.reviewed.values()].filter((v): v is RetrievedClaims => v!==null && !current.ranked.has(v.publication_number))
+      const entries = unranked.slice(0,batchSize)
+      if (!entries.length) {
+        const plans=current.plans
+        const collected: { idx: number; rows: Pick<Candidate, 'publication_number' | 'date'>[] }[] = []
+        for(let attempt=0;attempt<plans.length && (reset || current.candidates.size===0 || remaining().length<batchSize && !collected.length) && current.candidates.size<maxRetained;attempt++){
+          const idx=current.turn%plans.length
+          const plan=plans[idx]
+          if(plan.start!==null){
+            const response=await requestOpsPage(plan,current.before,apiKey,controller.signal)
+            plan.start=response.next; plan.total=response.total; plan.query=response.query
+            collected.push({idx,rows:response.candidates})
+            // Preserve pages even if the next search stalls; only send claims on user-requested batches.
+            for(let rowIndex=0;rowIndex<response.candidates.length;rowIndex++){
+              const row=response.candidates[rowIndex]
+              const prior=current.candidates.get(row.publication_number)
+              if(prior) prior.queries.add(idx)
+              else if(current.candidates.size<maxRetained) current.candidates.set(row.publication_number,{...row,queries:new Set([idx])})
+              else current.limitHit=true
+            }
+            refresh()
+          }
+          current.turn++
+        }
+        const ordered = new Map<string,Candidate>()
+        for(let i=0;i<batchSize;i++) for(const page of collected) {
+          const hit=page.rows[i]
+          const full=hit&&current.candidates.get(hit.publication_number)
+          if(full) ordered.set(full.publication_number,full)
+        }
+        const queued=remaining()
+        // Prioritize unreviewed entries from earlier pages on subsequent batches.
+        const pending=(reset ? [...ordered.values()].filter(row=>!current.reviewed.has(row.publication_number)) : queued).slice(0,batchSize)
+        for(const [i,row] of pending.entries()){
+          controller.signal.throwIfAborted()
+          setProgress('Revisando publicaciones: '+(i+1)+' de '+pending.length+' en esta tanda…')
+          const cached=known.get(row.publication_number)
+          if(cached){
+            const cachedRow={publication_number:row.publication_number,claims:cached}
+            current.reviewed.set(row.publication_number,cachedRow);entries.push(cachedRow)
+          }else if(claimsCache.current.has(row.publication_number)){
+            const hit=claimsCache.current.get(row.publication_number) ?? null
+            current.reviewed.set(row.publication_number,hit)
+            if(hit) entries.push(hit)
+          }else{
+            const result=await requestOpsClaims(row.publication_number,apiKey,controller.signal)
+            current.reviewed.set(row.publication_number,result.kind==='found'?result.entry:null)
+            if(claimsCache.current.size>=72) claimsCache.current.delete(claimsCache.current.keys().next().value!)
+            claimsCache.current.set(row.publication_number,result.kind==='found'?result.entry:null)
+            if(result.kind==='found') entries.push(result.entry)
+          }
+          refresh()
+        }
+      }
+      if(entries.length) {
+        const result=await rank(current.application,entries,controller)
+        current.applicationLimited=result.applicationLimited
+        for(const z of result.comparisons) current.ranked.set(z.id,z)
+      }
+    }catch(e) {
+      if(!controller.signal.aborted) setError(e instanceof Error ? e.message : 'La búsqueda no se completó. Conservé lo ya recuperado.')
+    }finally {
+      if(abort.current===controller) {abort.current=null;setBusy(false);setProgress('');refresh()}
+    }
+  }
+  const r=display
+  const supported=concepts.filter(c=>c.enabled&&c.terms.some(t=>t.trim())).length
+  const selected=new Set(docs.map(d=>normalizePublication(d.number)))
+  const withText=r? [...r.reviewed.values()].filter(Boolean).length:0
+  const changed=!!r&&(r.application!==application||r.before!==before||JSON.stringify([exact, concepts])!==r.signature)
+  const hasMore=!!r&&(r.ranked.size<withText || r.reviewed.size<r.candidates.size || (r.candidates.size<maxRetained && r.plans.some(p=>p.start!==null)))
+  return <section className="pc-panel space-y-3" aria-labelledby="ops-discover">
+    <div className="flex flex-wrap items-start justify-between gap-2">
+      <div><h3 id="ops-discover" className="text-base font-bold text-[#2b4223]">Buscar reivindicaciones parecidas</h3>
+        <p className="pc-muted">Usa tu tabla de estrategia para encontrar publicaciones. La comparación se hace aquí, sin enviar el texto completo de tu solicitud.</p></div>
+      <span className="pc-pill">{supported} {supported===1?'concepto activo':'conceptos activos'}</span>
+    </div>
+    <p className="pc-muted">OPS busca candidatos en títulos, resúmenes y clasificaciones. Si tu tabla usa texto completo, descripción o reivindicaciones, sus palabras se buscan en título o resumen en esta etapa.</p>
+    <div className="flex flex-wrap items-end gap-2">
+      <label className="grid gap-1 text-xs font-semibold">Publicadas antes de (opcional)
+        <input type="date" className="pc-input" value={before} onChange={e=>setBefore(e.currentTarget.value)} disabled={busy}/></label>
+      {(!r || changed || !hasMore)
+        ? <button type="button" className="pc-button pc-primary" disabled={busy} onClick={()=>void next(true)}>{r?'Nueva búsqueda':'Buscar desde la tabla'}</button>
+        : <><button type="button" className="pc-button pc-primary" disabled={busy} onClick={()=>void next(false)}>Revisar siguiente tanda</button>
+          <button type="button" className="pc-button" disabled={busy} onClick={()=>void next(true)}>Nueva búsqueda</button></>}
+      {busy&&<button type="button" className="pc-button" onClick={()=>abort.current?.abort()}>Detener</button>}
+    </div>
+    {progress&&<p className="pc-muted" role="status">{progress}</p>}
+    {error&&<p className="pc-message pc-error" role="alert">{error}</p>}
+    {r&&<>
+      <p className="pc-muted" role="status"><strong>{r.candidates.size} publicaciones únicas obtenidas</strong> · {r.reviewed.size} revisadas · {withText} con reivindicaciones · {r.ranked.size} comparadas localmente.</p>
+      <ul className="space-y-1 text-xs text-slate-700">{r.plans.map((p,i)=><li key={i}><strong>{p.label}</strong>: {p.total===undefined?'aún no consultada':p.total.toLocaleString('es-MX')+' resultados informados por OPS'}{(p.total??0)>2000?' · acota la consulta para revisar más allá del límite de OPS':''}</li>)}</ul>
+      {(r.limitHit||r.candidates.size>=maxRetained)&&<p className="pc-muted">Llegaste al límite local de {maxRetained} publicaciones por búsqueda. Ajusta la tabla para explorar otro conjunto.</p>}
+      {r.applicationLimited&&<p className="pc-muted">Se compararon los primeros 50 pasajes de tu texto. Divide la solicitud para revisar los restantes.</p>}
+      <p className="pc-muted">Los totales de cada consulta pueden solaparse. Sin texto en OPS no equivale a que no existan reivindicaciones. Similitud no equivale a falta de novedad.</p>
+      {changed&&<p className="pc-message pc-warning">Cambió el texto, la fecha o la estrategia. Estos resultados corresponden a la búsqueda anterior.</p>}
+      {r.reviewed.size>withText&&<details className="pc-muted">
+        <summary className="cursor-pointer">Publicaciones sin reivindicaciones recuperables ({r.reviewed.size-withText})</summary>
+        <ul className="mt-1 flex flex-wrap gap-x-3">{[...r.reviewed.entries()].filter(([,row])=>!row).map(([n])=><li key={n}><a className="pc-link" href={publicationLink(n)} target="_blank" rel="noopener noreferrer">{n}</a></li>)}</ul>
+      </details>}
+      <ol className="divide-y divide-[var(--pc-border)]">{[...r.ranked.values()].sort((a,b)=>b.score-a.score).map(result=>{
+        const candidate=r.candidates.get(result.id)
+        const row=r.reviewed.get(result.id)
+        const match=result.evidence.reduce<Comparison['evidence'][number]|undefined>((best,e)=>!best||e.score>best.score?e:best,undefined)
+        const link=publicationLink(result.number)
+        return <li className="space-y-1 py-2" key={result.id}>
+          <div className="flex flex-wrap items-center gap-2"><strong className="text-sm">{result.number}</strong><span className="pc-pill">{(result.score*100).toFixed(0)} % similitud</span>{candidate?.date&&<span className="pc-muted">{candidate.date}</span>}
+            {link&&<a className="pc-link" href={link} target="_blank" rel="noopener noreferrer">Espacenet <ArrowUpRight size={14} aria-hidden="true"/></a>}
+            {row&&<button className="pc-button" type="button" disabled={selected.has(result.id)} onClick={()=>add(row)}>{selected.has(result.id)?'Ya está en documentos D':'Agregar como D'}</button>}
+          </div>
+          <p className="pc-muted">{[...(candidate?.queries??[])].map(i=>r.plans[i].label).join(' · ')}</p>
+          {match&&<p className="text-sm"><strong>{match.match.reference}:</strong> {match.match.text}</p>}
+          {result.limited&&<p className="pc-muted">Se analizaron los primeros 90 pasajes de esta publicación.</p>}
+        </li>})}</ol>
+    </>}
+  </section>
+}
+
+export function SemanticCompare({ concepts = [], exact = false }: { concepts?: SearchConcept[]; exact?: boolean }) {
   const [application, setApplication] = useState(() => { try { return localStorage.getItem(APPLICATION) || '' } catch { return '' } })
   const [docs, setDocs] = useState<ClaimDoc[]>(loadDocs)
   const [apiKey, setApiKey] = useState('')
@@ -291,6 +521,12 @@ export function SemanticCompare() {
         })}
       </section>
     </div>
+
+    <StrategyDiscovery concepts={concepts} exact={exact} application={application} apiKey={apiKey} docs={docs} askKey={() => keyField.current?.focus()} add={row => {
+      setDocs(previous => previous.some(doc=>normalizePublication(doc.number)===row.publication_number) ? previous :
+        [...previous,{id:crypto.randomUUID(),number:row.publication_number,claims:row.claims,source:'EPO OPS'}])
+      resetComparison()
+    }} />
 
     <section aria-labelledby="semantic-results" className={panel + ' space-y-3'}>
       <div className="flex flex-wrap items-center justify-between gap-2">

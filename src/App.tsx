@@ -208,6 +208,8 @@ export default function App() {
             <section className="pc-panel pc-results" aria-labelledby="queries-title">
               <header className="pc-panel-heading">
                 <div><p className="pc-kicker">02 · Consultar</p><h3 id="queries-title">Consultas generadas</h3></div>
+                {variants.length > 0 && <button type="button" className="pc-button" onClick={() => selectTab('comparacion')}>Buscar reivindicaciones parecidas <ArrowUpRight size={15} aria-hidden="true" /></button>}
+
                 <span className="pc-pill" aria-live="polite">{variants.length} {variants.length === 1 ? 'consulta' : 'consultas'}</span>
               </header>
               <div className="pc-query-toolbar">
@@ -241,7 +243,7 @@ export default function App() {
         {visited.has('comparacion') && (
           <section hidden={activeTab !== 'comparacion'} aria-label="Comparación de reivindicaciones" className="pc-panel pc-workspace-panel">
             <p className="pc-muted mb-3">D1, D2 y D3 identifican los documentos de referencia en el orden en que los agregas, no las reivindicaciones.</p>
-            <Suspense fallback={pending}><SemanticCompare /></Suspense>
+            <Suspense fallback={pending}><SemanticCompare concepts={concepts} exact={operator === '='} /></Suspense>
           </section>
         )}
         {visited.has('documentos') && (

@@ -93,7 +93,7 @@ export function parseOpsClaims(xml: string, publicationNumber: string): string {
 }
 
 // Use a request-local controller so the deadline covers the body as well.
-async function fetchOps(path: string, init: RequestInit, limit: number, waitMs: number, stage: 'token' | 'claims') {
+async function fetchOps(path: string, init: RequestInit, limit: number, waitMs: number, stage: 'token' | 'claims' | 'search') {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), waitMs)
   try {
@@ -104,7 +104,7 @@ async function fetchOps(path: string, init: RequestInit, limit: number, waitMs: 
   } catch (error) {
     if (error instanceof ServiceError) throw error
     if (controller.signal.aborted) throw new ServiceError('La EPO tardó demasiado en responder.', 504)
-    throw new ServiceError(stage === 'token' ? 'No se pudo iniciar la conexión con la EPO.' : 'No se pudo descargar el documento de la EPO.')
+    throw new ServiceError(stage === 'token' ? 'No se pudo iniciar la conexión con la EPO.' : stage === 'search' ? 'No se pudo buscar en la EPO.' : 'No se pudo descargar el documento de la EPO.')
   } finally { clearTimeout(timer) }
 }
 let activeToken: { secret: string; key: string; until: number; value: string } | undefined
@@ -127,15 +127,107 @@ function opsFailure(status: number) {
   if (status === 401 || status === 400) return new ServiceError('La EPO no aceptó la consulta o las credenciales.', 502)
   return new ServiceError('No se pudo consultar la EPO en este momento.')
 }
+const searchFields = new Set(['ti', 'ab', 'ta', 'cl', 'ipc', 'cpc'])
+const classification = new Set(['cl', 'ipc', 'cpc'])
+const searchPageSize = 12
+
+export function buildOpsSearch(groups: unknown, before: unknown) {
+  if (!Array.isArray(groups) || !groups.length || groups.length > 16)
+    throw new ServiceError('Usa entre 1 y 16 conceptos habilitados por consulta OPS.', 400)
+  const clauses = groups.map((group: { field?: unknown; terms?: unknown; operator?: unknown } | null) => {
+    const field = group?.field
+    if (typeof field !== 'string' || !searchFields.has(field) || !Array.isArray(group?.terms)
+      || !group.terms.length || group.terms.length > 24)
+      throw new ServiceError('La estrategia contiene un campo o un grupo que OPS no admite.', 400)
+    const op = classification.has(field) || group.operator === '=' ? '=' : ' all '
+    return '(' + group.terms.map((raw: unknown) => {
+      if (typeof raw !== 'string' || !raw.trim() || raw.length > 170 || !/^[\p{L}\p{M}\p{N} ./,:%+()*?#_'’-]+$/u.test(raw))
+        throw new ServiceError('Revisa los caracteres de tus palabras clave. No incluyas sintaxis ni comillas dobles en una celda.', 400)
+      return field + op + '"' + raw.trim() + '"'
+    }).join(' OR ') + ')'
+  })
+  if (before != null && before !== '') {
+    if (typeof before !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(before) || !Number.isFinite(Date.parse(before)) ||
+      new Date(before).toISOString().slice(0, 10) !== before)
+      throw new ServiceError('Indica una fecha de publicación válida.', 400)
+    clauses.push('pd < "' + before.replaceAll('-', '') + '"')
+  }
+  const query = clauses.join(' AND ')
+  if (query.length > 4800) throw new ServiceError('Reduce las alternativas o divide la tabla para buscar en OPS.', 400)
+  return query
+}
+
+export function parseOpsSearch(xml: string) {
+  const rows = new Map<string, { publication_number: string; date: string }>()
+  const stack: string[] = []
+  const values = { country: '', 'doc-number': '', kind: '', date: '' }
+  let inDoc = 0, total: number | undefined, rangeEnd: number | undefined
+  let field: keyof typeof values | undefined
+  const p = new SaxesParser({ xmlns: true })
+  p.on('doctype', () => { throw new Error('DTD no permitido') })
+  p.on('opentag', tag => {
+    const parent = stack.at(-1)
+    stack.push(tag.local)
+    const attr = (name: string) => Object.values(tag.attributes).find(a => a.local === name)?.value ?? ''
+    if (tag.local === 'biblio-search' && /^\d+$/.test(attr('total-result-count'))) total = Number(attr('total-result-count'))
+    if (tag.local === 'range' && parent === 'biblio-search' && /^\d+$/.test(attr('end'))) rangeEnd = Number(attr('end'))
+    if (parent === 'publication-reference' && tag.local === 'document-id' && attr('document-id-type') === 'docdb') {
+      inDoc = stack.length
+      values.country = values['doc-number'] = values.kind = values.date = ''
+    }
+    if (inDoc && stack.length === inDoc + 1 && Object.hasOwn(values, tag.local)) field = tag.local as keyof typeof values
+  })
+  p.on('text', text => { if (field) values[field] += text })
+  p.on('closetag', () => {
+    if (inDoc && stack.length === inDoc + 1) field = undefined
+    if (inDoc && stack.length === inDoc) {
+      const n = (values.country.trim() + values['doc-number'].trim() + values.kind.trim()).toUpperCase()
+      if (published.test(n)) {
+        const date = values.date.trim()
+        rows.set(n, { publication_number: n, date: /^\d{8}$/.test(date) ? date.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3') : '' })
+      }
+      inDoc = 0
+    }
+    stack.pop()
+  })
+  p.write(xml).close()
+  if (total === undefined || !Number.isSafeInteger(total)) throw new Error('Resultado OPS sin alcance verificable')
+  return { total, rangeEnd, candidates: [...rows.values()] }
+}
+
+async function searchOps(input: { groups?: unknown; before?: unknown; start?: unknown }, env: Required<Env>) {
+  const query = buildOpsSearch(input.groups, input.before)
+  const start = input.start
+  if (typeof start !== 'number' || !Number.isInteger(start) || start < 1 || start > 2000)
+    throw new ServiceError('Tanda de resultados inválida.', 400)
+  const end = Math.min(2000, start + searchPageSize - 1)
+  const auth = await token(env.EPO_OPS_KEY, env.EPO_OPS_SECRET)
+  const response = await fetchOps('/rest-services/published-data/search?' + new URLSearchParams({ q: query, Range: start + '-' + end }), {
+    headers: { Authorization: 'Bearer ' + auth, Accept: 'application/xml', 'X-OPS-Range': start + '-' + end },
+  }, 256_000, 15_000, 'search')
+  if (response.status === 404) return { query, start, total: 0, candidates: [], next: null }
+  if (!response.ok) throw opsFailure(response.status)
+  let page: ReturnType<typeof parseOpsSearch>
+  try { page = parseOpsSearch(response.body) } catch { throw new ServiceError('No se pudo leer la lista de publicaciones que devolvió OPS.') }
+  const last = page.rangeEnd != null && page.rangeEnd >= start && page.rangeEnd <= end ? page.rangeEnd : end
+  return {
+    query, start, total: page.total, candidates: page.candidates.slice(0, searchPageSize),
+    next: last < Math.min(page.total, 2000) ? last + 1 : null,
+  }
+}
+
 export async function onRequestPost({ request, env }: { request: Request; env: Env }) {
   if (!env.EPO_OPS_KEY || !env.EPO_OPS_SECRET || !env.PATENTS_API_KEY)
     return json({ error: 'La consulta de EPO OPS aún no está configurada.' }, 503)
   if (request.headers.get('X-Patents-Key') !== env.PATENTS_API_KEY)
     return json({ error: 'Introduce la clave de acceso del comparador. No uses aquí las credenciales de la EPO.' }, 401)
   try {
-    let input: { numbers?: unknown }
-    try { input = JSON.parse(await readLimited(request, 4000)) as typeof input }
+    let input: { numbers?: unknown; mode?: unknown; groups?: unknown; before?: unknown; start?: unknown }
+    try { input = JSON.parse(await readLimited(request, 20_000)) as typeof input }
     catch (e) { if (e instanceof ServiceError) throw e; return json({ error: 'Solicitud inválida.' }, 400) }
+    if (input?.mode === 'search') return json(await searchOps(input, {
+      EPO_OPS_KEY: env.EPO_OPS_KEY, EPO_OPS_SECRET: env.EPO_OPS_SECRET, PATENTS_API_KEY: env.PATENTS_API_KEY,
+    }))
     const raw: unknown = Array.isArray(input?.numbers) && input.numbers.length === 1 ? input.numbers[0] : null
     const number = typeof raw === 'string' && raw.length <= 45 ? raw.toUpperCase().replace(/[.\s-]+/g, '') : ''
     if (!published.test(number)) return json({ error: 'Escribe un número completo con su código de publicación, por ejemplo EP1000000A1.' }, 400)
