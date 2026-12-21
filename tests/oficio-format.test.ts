@@ -60,3 +60,34 @@ it('preserva respaldos viejos y actualiza las referencias en documentos examinad
   expect(removed.meta.examined).toContain('Sustento retirado: D1')
   expect(exportProblem(removed,'oficio')).toContain('Documentos examinados')
 })
+
+it('exporta sólo los documentos examinados y conserva las ubicaciones de expedientes guardados', async () => {
+  const d = blankCase()
+  d.examinedDocs = {
+    descripcion: { present: true, examined: true, original: true, location: '1–4', note: '' },
+    reivindicaciones: { present: true, examined: true, original: false, location: 'núms. 1 a 3, páginas 5 a 6', note: 'versión del escrito de 15 de mayo' },
+    resumen: { present: true, examined: false, original: true, location: '7', note: '' },
+    figuras: { present: false, examined: true, original: false, location: '8', note: '' },
+    prioridad: { present: true, examined: true, original: false, location: '', note: '' },
+  }
+  d.meta.examined = 'Acuse previamente capturado.'
+  const reopened = restoreCase(d)!
+  expect(reopened.examinedDocs?.figuras?.examined).toBe(false)
+  const { xml } = await inspect(reopened)
+  expect(xml).toContain('páginas 1 a 4, como originalmente fue presentada.')
+  expect(xml).toContain('núms. 1 a 3, páginas 5 a 6, versión del escrito de 15 de mayo.')
+  expect(xml).toContain('Documento de prioridad.')
+  expect(xml).toContain('Acuse previamente capturado.')
+  expect(xml).not.toContain('Resumen')
+  expect(xml).not.toContain('Figuras')
+})
+
+it('invalida un sustento retirado sólo si el documento examinado aparece en el oficio', () => {
+  const d = blankCase()
+  d.docs = [{ ...blankDoc(), number: 'EP1234567A1' }]
+  d.examinedDocs = { respuesta: { present: true, examined: true, original: false, location: '1', note: 'Cotejado con D1' } }
+  const removed = removeCaseDocument(d, d.docs[0].id)
+  expect(exportProblem(removed, 'oficio')).toContain('Documentos examinados')
+  removed.examinedDocs!.respuesta!.examined = false
+  expect(exportProblem(removed, 'oficio')).toBe('')
+})

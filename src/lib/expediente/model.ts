@@ -30,13 +30,43 @@ export type NoveltyRow = { id: string; feature: string; statuses: Record<string,
 export type Finding = { id: string; where: string; problem: string; request: string; citations: string[] }
 export type Citation = { id: string; instrument: InstrumentId; article: string; version: string; url?: string }
 export type Chapter = { enabled: boolean; findings: Finding[]; lead?: string }
-export type Case = { version: 1; meta: { number: string; date: string; title: string; applicant: string; subject: string; issued: string; intro: string; examined?: string; sign: string }; docs: DocumentD[]; strategy: StrategyRow[]; novelty: NoveltyRow[]; chapters: Record<ChapterId, Chapter>; citations: Citation[]; introCitations?: string[]; report: { scope: string; classification: string; databases: string; queries: string; closing: string } }
+export type Case = { version: 1; meta: { number: string; date: string; title: string; applicant: string; subject: string; issued: string; intro: string; examined?: string; sign: string }; docs: DocumentD[]; strategy: StrategyRow[]; novelty: NoveltyRow[]; chapters: Record<ChapterId, Chapter>; citations: Citation[]; introCitations?: string[]; examinedDocs?: ExaminedDocs; report: { scope: string; classification: string; databases: string; queries: string; closing: string } }
 export type ExportKind = 'estrategia' | 'novedad' | 'oficio' | 'informe'
 export const newId = (): string => crypto.randomUUID()
 export const blankDoc = (id = newId()): DocumentD => ({ id, number: '', title: '', date: '', dateLabel: 'Publicación', url: '', category: '', parts: '', claims: '', classification: '', comment: '', cited: true })
 export const blankStrategy = (): StrategyRow => ({ id: newId(), concept: '', field: '', terms: '' })
 export const blankNovelty = (): NoveltyRow => ({ id: newId(), feature: '', statuses: {} })
 export const blankFinding = (): Finding => ({ id: newId(), where: '', problem: '', request: '', citations: [] })
+export const EXAMINED_DOCUMENTS = [
+  { id: 'descripcion', title: 'Descripción', original: 'como originalmente fue presentada' },
+  { id: 'reivindicaciones', title: 'Reivindicaciones', original: 'como originalmente fueron presentadas' },
+  { id: 'resumen', title: 'Resumen', original: 'como originalmente fue presentado' },
+  { id: 'figuras', title: 'Figuras', original: 'como originalmente fueron presentadas' },
+  { id: 'solicitud', title: 'Solicitud y anexos de presentación', original: '' },
+  { id: 'prioridad', title: 'Documento de prioridad', original: '' },
+  { id: 'divulgacion', title: 'Documentación de divulgación previa', original: '' },
+  { id: 'respuesta', title: 'Escrito de respuesta o modificación', original: '' },
+  { id: 'secuencias', title: 'Listado de secuencias', original: '' },
+  { id: 'deposito', title: 'Constancia de depósito de material biológico', original: '' },
+] as const
+type ExaminedId = typeof EXAMINED_DOCUMENTS[number]['id']
+export type ExaminedDoc = { present: boolean; examined: boolean; location: string; original: boolean; note: string }
+export type ExaminedDocs = Partial<Record<ExaminedId, ExaminedDoc>>
+export const emptyExaminedDoc = (): ExaminedDoc => ({ present: false, examined: false, location: '', original: false, note: '' })
+export function examinedOfficeLines(data: Case) {
+  const lines = EXAMINED_DOCUMENTS.flatMap(spec => {
+    const item = data.examinedDocs?.[spec.id]
+    if (!item?.present || !item.examined) return []
+    const raw = item.location.trim()
+    const cleaned = raw.replace(/\s*[-–]\s*/g, ' a ')
+    const location = /^\d+$/.test(raw) ? 'página ' + raw
+      : /^\d+\s*(?:a|[-–])\s*\d+$/i.test(raw) ? 'páginas ' + cleaned : raw
+    const details = [location, item.original ? spec.original : '', item.note.trim()]
+      .map(value => value.replace(/[.,;\s]+$/, '')).filter(Boolean)
+    return [spec.title + (details.length ? ': ' + details.join(', ') : '') + '.']
+  })
+  return [...lines, ...officeParagraphs(data.meta.examined || '')]
+}
 export const DEFAULT_CASE_YEAR = '2026'
 export const DEFAULT_CASE_NUMBER = 'MX/' + DEFAULT_CASE_YEAR + '/000123'
 export const OFFICE_SUBJECTS = ['Se informa 1er requisito de fondo.', 'Se informa 2º requisito de fondo.'] as const
@@ -67,6 +97,14 @@ export function restoreCase(raw: unknown): Case | null {
   const out = blankCase()
   out.meta = textFields(out.meta, data.meta)
   if (!out.meta.subject.trim()) out.meta.subject = OFFICE_SUBJECTS[0]
+  const examined = asObject(data.examinedDocs)
+  out.examinedDocs = {}
+  for (const { id } of EXAMINED_DOCUMENTS) {
+    if (!Object.hasOwn(examined, id)) continue
+    const item = asObject(examined[id])
+    const present = item.present === true
+    out.examinedDocs[id] = { present, examined: present && item.examined === true, location: str(item.location), original: item.original === true, note: str(item.note) }
+  }
   out.report = textFields(out.report, data.report)
   out.docs = unique(asArray(data.docs).map(item => {
     const d = asObject(item), id = ref(d.id)
@@ -116,7 +154,12 @@ function updateReferenceProse(data: Case, rewrite: (text: string) => string): Ca
     const ch=data.chapters[id]
     return [id,{...ch, ...(ch.lead !== undefined ? { lead: rewrite(ch.lead) } : {}), findings:ch.findings.map(f=>({...f,where:rewrite(f.where),problem:rewrite(f.problem),request:rewrite(f.request)}))}]
   })) as Case['chapters']
-  return { ...data, chapters,
+  const examinedDocs = { ...data.examinedDocs }
+  for (const { id } of EXAMINED_DOCUMENTS) {
+    const item = examinedDocs[id]
+    if (item) examinedDocs[id] = { ...item, location: rewrite(item.location), note: rewrite(item.note) }
+  }
+  return { ...data, chapters, examinedDocs,
     meta:{...data.meta, subject:rewrite(data.meta.subject), intro:rewrite(data.meta.intro), examined:rewrite(data.meta.examined || ''), sign:rewrite(data.meta.sign)},
     report:{...data.report,scope:rewrite(data.report.scope),closing:rewrite(data.report.closing)},
     docs:data.docs.map(d=>({...d,parts:rewrite(d.parts),claims:rewrite(d.claims),comment:rewrite(d.comment)})),
@@ -161,7 +204,7 @@ function missingReferences(data: Case, kind: 'oficio' | 'informe' | 'novedad') {
   const live = new Set(data.docs.flatMap((d,i) => docLabel(d) ? [dLabel(i)] : []))
   const fields: [string, string][] = []
   if (kind === 'oficio') {
-    fields.push(['Asunto', data.meta.subject], ['Introducción', data.meta.intro], ['Documentos examinados', data.meta.examined || ''], ['Firma', data.meta.sign])
+    fields.push(['Asunto', data.meta.subject], ['Introducción', data.meta.intro], ['Documentos examinados', examinedOfficeLines(data).join('\n')], ['Firma', data.meta.sign])
     for (const ch of renderedOffice(data)) {
       fields.push(['Texto base de «' + ch.title + '»', ch.lead])
       ch.findings.forEach((f,i) => fields.push(
@@ -227,7 +270,7 @@ export function officeHeader(data: Case) {
   const ref = meta.number.trim() || meta.title.trim() || filing ? (meta.number.trim() ? 'Su solicitud No. ' + meta.number.trim() : 'Su solicitud') +
     (kind ? ' de ' + kind : '') + (meta.title.trim() ? ', denominada «' + meta.title.trim() + '»' : '') +
     (filing ? ', presentada el ' + filing : '') + '.' : ''
-  return { kind, issued, ref, writtenRef, recipient: officeParagraphs(meta.applicant), introduction: intro.filter(text => !/^ref\s*:/i.test(text)), examined: officeParagraphs(meta.examined || ''), present: !officeParagraphs(meta.applicant).some(t => /^presente\.?$/i.test(t)) }
+  return { kind, issued, ref, writtenRef, recipient: officeParagraphs(meta.applicant), introduction: intro.filter(text => !/^ref\s*:/i.test(text)), examined: examinedOfficeLines(data), present: !officeParagraphs(meta.applicant).some(t => /^presente\.?$/i.test(t)) }
 }
 export const CHAPTER_LEADS: Record<ChapterId, string> = {
   denominacion: 'Respecto de la denominación de la invención, se formula el siguiente requerimiento.',

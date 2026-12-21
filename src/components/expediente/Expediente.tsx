@@ -1,9 +1,9 @@
 import { useEffect, useId, useState, type ChangeEvent, type FocusEvent, type ReactNode } from 'react'
 import { Archive, ArrowDownToLine, BookOpen, ClipboardCheck, ExternalLink, FileSpreadsheet, FileText, Import, Plus, Trash2 } from 'lucide-react'
 import {
-  DEFAULT_CASE_NUMBER, OFFICE_SUBJECTS, caseYear, changeCaseYear, normalizeCaseNumber, BASE_INTRO, CHAPTER_LEADS, CORRECTION_START, OFFICE_DEPARTMENT, OFFICE_EXAMINED, chapterPresets, citedItems, correctionText, officeHeader, officeParagraphs, instrumentAllowed, regimeAt, setOfficeCitation, appendCaseDocument, blankCase, blankFinding, blankNovelty, blankStrategy, CASE_KEY, CHAPTERS, dLabel, docLabel, removeCaseDocument, changeCaseDocumentNumber, publicationReferenceLink, exportProblem,
+  EXAMINED_DOCUMENTS, emptyExaminedDoc, DEFAULT_CASE_NUMBER, OFFICE_SUBJECTS, caseYear, changeCaseYear, normalizeCaseNumber, BASE_INTRO, CHAPTER_LEADS, CORRECTION_START, OFFICE_DEPARTMENT, OFFICE_EXAMINED, chapterPresets, citedItems, correctionText, officeHeader, officeParagraphs, instrumentAllowed, regimeAt, setOfficeCitation, appendCaseDocument, blankCase, blankFinding, blankNovelty, blankStrategy, CASE_KEY, CHAPTERS, dLabel, docLabel, removeCaseDocument, changeCaseDocumentNumber, publicationReferenceLink, exportProblem,
   importComparison, importStrategy, newId, renderedOffice, restoreCase, safeLink, SOURCES, STATUS, terms,
-  type Case, type Chapter, type ChapterId, type Citation, type DocumentD, type ExportKind, type Finding,
+  type Case, type Chapter, type ChapterId, type Citation, type DocumentD, type ExaminedDoc, type ExportKind, type Finding,
   type InstrumentId, type NoveltyStatus, type StrategyRow,
 } from '../../lib/expediente/model'
 import { caseBackupName, exportCase, saveBlob, docDate, formatCitation } from '../../lib/expediente/exports'
@@ -33,6 +33,44 @@ function Field({ label, value, onChange, lines, type = 'text', placeholder, maxL
   return <label className="block min-w-0 space-y-1 text-xs font-medium text-slate-700" htmlFor={id}>
     <span>{label}</span>{lines ? <textarea {...props} rows={lines} /> : <input {...props} type={type} />}
   </label>
+}
+function ExaminedDocuments({ data, onToggle, onManual }: {
+  data: Case
+  onToggle: (id: typeof EXAMINED_DOCUMENTS[number]['id'], patch: Partial<ExaminedDoc>) => void
+  onManual: (value: string) => void
+}) {
+  function row(spec: typeof EXAMINED_DOCUMENTS[number]) {
+    const item = data.examinedDocs?.[spec.id] || emptyExaminedDoc()
+    return <fieldset key={spec.id} className="min-w-0 rounded-lg border border-slate-200 px-3 pb-3">
+      <legend className="px-1 text-xs font-semibold text-slate-800">{spec.title}</legend>
+      <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs text-slate-700">
+        <label className="flex items-center gap-1.5"><input type="checkbox" aria-label={spec.title + ': en el expediente'} checked={item.present}
+          onChange={e => onToggle(spec.id, e.currentTarget.checked ? { present: true } : { present: false, examined: false })} /> En el expediente</label>
+        <label className="flex items-center gap-1.5 has-disabled:text-slate-400"><input type="checkbox" aria-label={spec.title + ': examinado'} checked={item.examined}
+          disabled={!item.present} onChange={e => onToggle(spec.id, { examined: e.currentTarget.checked })} /> Examinado</label>
+      </div>
+      {item.present && <div className="mt-2 grid gap-2 sm:grid-cols-2">
+        <Field label="Páginas o ubicación" placeholder={spec.id === 'figuras' ? 'P. ej., núms. 1 a 7, páginas 12 a 15' : 'P. ej., 1–4'} value={item.location} onChange={location => onToggle(spec.id, { location })} />
+        <Field label="Versión o nota (opcional)" placeholder="P. ej., adjunta al escrito del 15 de mayo de 2026" value={item.note} onChange={note => onToggle(spec.id, { note })} />
+        {spec.original && <label className="flex items-center gap-1.5 text-xs text-slate-700 sm:col-span-2"><input type="checkbox" checked={item.original}
+          onChange={e => onToggle(spec.id, { original: e.currentTarget.checked })} /> Versión presentada originalmente</label>}
+      </div>}
+    </fieldset>
+  }
+  const total = Object.values(data.examinedDocs || {}).filter(item => item?.present && item.examined).length
+  return <details className="rounded-lg border border-slate-200 p-3">
+    <summary className={summaryStyle}>Documentos examinados <span className="ml-2 text-xs font-normal text-slate-600">({total} marcados)</span></summary>
+    <div className="mt-3 space-y-2">
+      <p className={subtle}>Marca lo que trae el expediente. El Word y la vista previa incluyen sólo los documentos que marques como examinados y los renglones que agregues a mano.</p>
+      {EXAMINED_DOCUMENTS.slice(0, 4).map(row)}
+      <details className="rounded-lg border border-slate-200 p-3">
+        <summary className={summaryStyle}>Anexos y otros documentos</summary>
+        <div className="mt-2 space-y-2">{EXAMINED_DOCUMENTS.slice(4).map(row)}</div>
+      </details>
+      <Field label="Otros documentos examinados (uno por renglón)" value={data.meta.examined || ''} onChange={onManual}
+        placeholder="Añade aquí un documento que no esté en la lista." lines={2} />
+    </div>
+  </details>
 }
 function DocumentNumberField({ number, onCommit }: { number: string; onCommit: (value: string) => void }) {
   const [draft, setDraft] = useState(number)
@@ -367,7 +405,9 @@ export function Expediente() {
             <Field label="Destinatario" value={data.meta.applicant} onChange={v => patchMeta('applicant', v)} lines={2} />
             <Field label="Firma o cierre" value={data.meta.sign} onChange={v => patchMeta('sign', v)} lines={2} />
             <div className="sm:col-span-2"><Field label="Introducción (editable)" placeholder="Escribe aquí si deseas sustituir el texto base." value={data.meta.intro || BASE_INTRO} onChange={v => patchMeta('intro', v)} lines={3} /></div>
-            <div className="sm:col-span-2"><Field label="Documentos examinados (uno por renglón)" value={data.meta.examined || ''} onChange={v => patchMeta('examined', v)} placeholder="Descripción: páginas 1 a 4, como originalmente fueron presentadas." lines={4} /></div>
+            <div className="sm:col-span-2"><ExaminedDocuments data={data} onManual={v => patchMeta('examined', v)}
+              onToggle={(id, patch) => setData(previous => ({ ...previous, examinedDocs: { ...previous.examinedDocs,
+                [id]: { ...(previous.examinedDocs?.[id] || emptyExaminedDoc()), ...patch } } }))} /></div>
             <div className="sm:col-span-2"><CitationPicker data={data} section="intro" selected={data.introCitations || []} onToggle={(citation, checked) => setData(previous => setOfficeCitation(previous, 'intro', citation, checked))} /></div>
           </div>
         </details>
