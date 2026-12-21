@@ -10,7 +10,7 @@ const Expediente = lazy(() => import('./components/expediente/Expediente').then(
 const tabs = [
   { id: 'busquedas', label: 'Búsquedas', icon: Search },
   { id: 'comparacion', label: 'Comparación', icon: GitCompareArrows },
-  { id: 'documentos', label: 'Expediente', icon: FileText },
+  { id: 'documentos', label: 'Mi entrega', icon: FileText },
   { id: 'pares', label: 'Pares', icon: Files },
 ] as const
 
@@ -58,8 +58,8 @@ function QueryRow({ variant, index, engine, copied, onCopy }: {
 const pending = <p className="pc-empty" role="status">Cargando espacio de trabajo…</p>
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<Tab>('busquedas')
-  const [visited, setVisited] = useState<Set<Tab>>(() => new Set(['busquedas']))
+  const [activeTab, setActiveTab] = useState<Tab>(() => window.location.hash === '#entrega' ? 'documentos' : 'busquedas')
+  const [visited, setVisited] = useState<Set<Tab>>(() => new Set(window.location.hash === '#entrega' ? ['busquedas', 'documentos'] : ['busquedas']))
   const [concepts, setConcepts] = useState<SearchConcept[]>(() => {
     try { return readStrategyDraft(localStorage.getItem(strategyKey)) }
     catch { return [] }
@@ -85,6 +85,10 @@ export default function App() {
 
   function selectTab(tab: Tab) {
     setActiveTab(tab)
+    const url = new URL(window.location.href)
+    if (tab === 'documentos') url.hash = 'entrega'
+    else if (url.hash === '#entrega') url.hash = ''
+    if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url)
     setVisited(previous => previous.has(tab) ? previous : new Set([...previous, tab]))
   }
 
@@ -131,7 +135,7 @@ export default function App() {
   }
 
   return (
-    <div className="pc-app">
+    <div className="pc-app bg-[#f6f7ef] text-[#283523] [--pc-ink:#283523] [--pc-muted:#53604b] [--pc-accent:#40592e] [--pc-dark:#2b4223] [--pc-outline:#b8c39e] [--pc-border:#d9dfca] [--pc-soft:#eef2d9] [--pc-surface:#fffef9]">
       <a className="pc-skip" href="#comparador-contenido">Saltar al contenido</a>
       <header className="pc-header">
         <div className="pc-wrap pc-header-layout">
@@ -158,6 +162,11 @@ export default function App() {
                 <button type="submit" className="pc-button pc-primary shrink-0" disabled={!quickQuery.trim()}><Search size={16} aria-hidden="true" /> Buscar en Espacenet</button>
               </form>
             </div>
+            <button type="button" onClick={() => selectTab('documentos')} className="mt-3 flex min-h-14 w-full items-center gap-3 rounded-xl border border-[#ced8a5] bg-linear-to-r from-[#eef2d6] to-[#f6f2dc] px-3 py-2 text-left text-[#2b4223] transition-colors hover:border-[#7b9055] sm:px-4">
+              <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-[#dce6b9]"><FileText size={20} aria-hidden="true" /></span>
+              <span className="min-w-0 flex-1"><span className="block text-sm font-bold">Preparar mi entrega</span><span className="block text-xs text-[#53604b]">Estrategia, novedad, oficio e informe</span></span>
+              <ArrowUpRight size={19} className="shrink-0" aria-hidden="true" />
+            </button>
             <details className="my-3 rounded-xl border border-[var(--pc-border)] bg-white group/strategy">
               <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 px-3 text-sm font-bold [&::-webkit-details-marker]:hidden">
                 <ChevronRight size={17} className="shrink-0 group-open/strategy:rotate-90" aria-hidden="true" />
