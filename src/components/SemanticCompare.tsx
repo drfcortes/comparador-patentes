@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { ArrowUpRight, CircleHelp, Download, FileText, GitCompareArrows, KeyRound, LoaderCircle, Plus, Square, Trash2, Upload } from 'lucide-react'
-import type { ClaimDoc, Comparison, RunMessage, RunOutput, RunRequest } from './semantic/comparison'
+import { changeClaimPublication, type ClaimDoc, type Comparison, type RunMessage, type RunOutput, type RunRequest } from './semantic/comparison'
 import { normalizePublication, publicationLink, quotaFromResponse, requestOpsClaims, type OpsQuotaReading, type RetrievedClaims } from './semantic/opsLookup'
 import type { SearchConcept, SearchField } from '../utils/strategy'
 
@@ -296,7 +296,7 @@ function OpsQuotaMeter({ current, lastKnown }: { current?: OpsQuotaReading; last
     <div className="flex flex-wrap items-baseline justify-between gap-x-2"><strong>Cuota semanal de OPS</strong>
       <a className="pc-link" href="https://www.epo.org/en/service-support/ordering/fair-use" target="_blank" rel="noopener noreferrer">4 GB gratis</a></div>
     <div role="status">
-      {used !== undefined && remaining !== undefined && <p>{stale ? 'Última lectura: ' : ''}{readableQuota(used)} usados · {readableQuota(remaining)} disponibles del límite gratuito.</p>}
+      {used !== undefined && remaining !== undefined && <p>{stale ? 'Última lectura: ' : ''}{readableQuota(used)} usados{current?.exhausted ? '.' : ' · ' + readableQuota(remaining) + ' disponibles del límite gratuito.'}</p>}
       {!current && <p className="text-slate-600">Se actualiza al consultar OPS. Comparar textos pegados no consume cuota.</p>}
       {current?.used === undefined && current && <p className="text-slate-600">OPS no informó el uso semanal en la última consulta.</p>}
       {current?.exhausted && <p className="font-semibold text-rose-900">La EPO indicó que se agotó la cuota semanal. Todavía puedes comparar texto ingresado manualmente.</p>}
@@ -372,6 +372,17 @@ export function SemanticCompare({ concepts = [], exact = false }: { concepts?: S
     abortLookup(id)
     show(id)
     setDocs(previous => previous.map(d => d.id === id ? { ...d, ...patch } : d))
+    resetComparison()
+  }
+  function changePublication(doc: ClaimDoc, number: string) {
+    if (normalizePublication(doc.number) === normalizePublication(number)) {
+      setDocs(previous => previous.map(d => d.id === doc.id ? { ...d, number } : d))
+      return
+    }
+    nextEdit(doc.id)
+    abortLookup(doc.id)
+    show(doc.id)
+    setDocs(previous => previous.map(d => d.id === doc.id ? changeClaimPublication(d, number) : d))
     resetComparison()
   }
   function remove(id: string) {
@@ -534,9 +545,7 @@ export function SemanticCompare({ concepts = [], exact = false }: { concepts?: S
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <strong className="rounded-md bg-teal-50 px-2 py-1 text-sm text-teal-900">D{number}</strong>
               <input className={input + ' min-w-32 flex-1 sm:max-w-48'} aria-label={'Número de publicación D' + number}
-                placeholder="EP1000000A1" spellCheck={false} value={doc.number} onChange={e => update(doc.id, {
-                  number: e.target.value, title: undefined, source: doc.claims.trim() ? 'Manual' : undefined,
-                })} />
+                placeholder="EP1000000A1" spellCheck={false} value={doc.number} onChange={e => changePublication(doc, e.currentTarget.value)} />
               {link && <a className={button + ' px-2'} href={link} target="_blank" rel="noopener noreferrer" aria-label={'Ver original de D' + number + ' en Espacenet'} title="Ver publicación original"><ArrowUpRight size={16} aria-hidden="true" /></a>}
               <button type="button" className={button + ' ml-auto px-2 text-red-800'} aria-label={'Eliminar D' + number} title="Eliminar documento" onClick={() => remove(doc.id)}><Trash2 size={15} aria-hidden="true" /></button>
             </div>
@@ -549,6 +558,12 @@ export function SemanticCompare({ concepts = [], exact = false }: { concepts?: S
               {isLoading && <button type="button" className={button} onClick={() => abortLookup(doc.id, true)}>Cancelar consulta</button>}
             </div>
             <Feedback notice={rowNotices[doc.id]} />
+            {doc.parked && <div className="flex flex-wrap items-center gap-2 rounded-md bg-amber-50 p-2 text-xs text-amber-950">
+              <span>El texto anterior {doc.parked.number ? 'de ' + doc.parked.number + ' ' : ''}se conserva aparte. No se atribuye a este número.</span>
+              {!doc.parked.number.trim() && link && !doc.claims.trim() &&
+                <button type="button" className={button} onClick={() => update(doc.id, { claims: doc.parked!.claims, source: 'Manual', parked: undefined })}>Vincular texto a este número</button>}
+              <button type="button" className={button} onClick={() => changePublication(doc, doc.parked!.number)}>Restaurar documento anterior</button>
+            </div>}
             {doc.title && <p className="text-sm text-slate-700">{doc.title}</p>}
             <textarea rows={4} className={input + ' resize-y'} aria-label={'Reivindicaciones D' + number} value={doc.claims} onChange={e => update(doc.id, { claims: e.target.value, source: 'Manual' })}
               placeholder="Reivindicaciones recuperadas o pegadas manualmente…" />

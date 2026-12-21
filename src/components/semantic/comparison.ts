@@ -1,4 +1,16 @@
-export type ClaimDoc = { id: string; number: string; claims: string; title?: string; source?: string }
+type BoundClaims = { number: string; claims: string; title?: string; source?: string }
+export type ClaimDoc = BoundClaims & { id: string; parked?: BoundClaims }
+const publicationIdentity = (number: string) => number.trim().toUpperCase().replace(/[.\s-]+/g, '')
+
+export function changeClaimPublication(doc: ClaimDoc, number: string): ClaimDoc {
+  if (publicationIdentity(doc.number) === publicationIdentity(number)) return { ...doc, number }
+  const parked = doc.claims.trim()
+    ? { number: doc.number, claims: doc.claims, title: doc.title, source: doc.source }
+    : doc.parked
+  if (doc.parked && publicationIdentity(doc.parked.number) === publicationIdentity(number))
+    return { ...doc, ...doc.parked, number, parked: doc.claims.trim() ? parked : undefined }
+  return { ...doc, number, claims: '', title: undefined, source: undefined, parked }
+}
 export type Passage = { text: string; reference: string }
 export type Evidence = {
   feature: Passage; match: Passage; score: number; literal: boolean

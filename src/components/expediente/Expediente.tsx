@@ -90,19 +90,29 @@ export function Expediente() {
       if (file.size > 8_000_000) throw new Error('El respaldo sobrepasa 8 MB.')
       const result = restoreCase(JSON.parse(await file.text()))
       if (!result) throw new Error('El archivo no es un respaldo de expediente compatible.')
-      if (!window.confirm('¿Abrir este respaldo y sustituir el expediente actual?')) return
+      if (!window.confirm('¿Abrir este respaldo y sustituir los documentos de Mi entrega? Los borradores de Búsquedas y Comparación no se cambian.')) return
       setData(result); status('Respaldo abierto.')
     } catch (e) { failure(e instanceof SyntaxError ? 'El archivo no contiene un JSON válido.' : e instanceof Error ? e.message : 'No se pudo abrir el archivo.') }
   }
+  function confirmWorkingImport(source: string, labels: string[]) {
+    const destination = data.meta.number.trim() || 'expediente sin número'
+    const preview = labels.slice(0, 8).map(label => '• ' + label).join('\n')
+    const extra = labels.length > 8 ? '\n… y ' + (labels.length - 8) + ' más.' : ''
+    return window.confirm('¿Importar desde ' + source + ' a ' + destination + '?\n\n' + preview + extra + '\n\nConfirma que este borrador corresponde a tu expediente.')
+  }
   function bringFromComparison() {
     const next = importComparison(data, loadStorage('comparador-documentos-semanticos-v2') ?? loadStorage('comparador-documentos-semanticos-v1'))
-    const count = next.docs.length - data.docs.length
-    setData(next); status(count ? 'Documentos nuevos importados: ' + count + '. Se conservaron las fichas existentes.' : 'No hay documentos nuevos en Comparación.')
+    const added = next.docs.slice(data.docs.length)
+    if (!added.length) { status('No hay documentos nuevos en Comparación.'); return }
+    if (!confirmWorkingImport('Comparación', added.map(docLabel))) return
+    setData(next); status('Documentos importados: ' + added.length + '. Marca cuáles deseas citar.')
   }
   function bringFromSearch() {
     const next = importStrategy(data, loadStorage('comparador-estrategia-v1'))
-    const count = next.strategy.length - data.strategy.length
-    setData(next); status(count ? 'Filas nuevas importadas: ' + count + '. Se conservaron tus filas.' : 'No hay filas nuevas habilitadas en Búsquedas.')
+    const added = next.strategy.slice(data.strategy.length)
+    if (!added.length) { status('No hay filas nuevas habilitadas en Búsquedas.'); return }
+    if (!confirmWorkingImport('Búsquedas', added.map(row => row.concept || terms(row)[0] || 'Concepto sin título'))) return
+    setData(next); status('Filas nuevas importadas: ' + added.length + '. Se conservaron tus filas.')
   }
   async function generate() {
     setBusy(true); setError(''); setNotice('')
@@ -128,7 +138,7 @@ export function Expediente() {
             <input className="sr-only" type="file" accept=".json,application/json" onChange={event => void importBackup(event)} />
           </label>
           <Remove label="Nuevo expediente" onClick={() => {
-            if (window.confirm('¿Empezar un expediente vacío? Guarda primero un respaldo si quieres conservar el actual.')) { setData(blankCase()); setActive('estrategia'); status('Expediente nuevo.') }
+            if (window.confirm('¿Empezar un expediente vacío en Mi entrega? Guarda primero un respaldo si quieres conservar el actual. Esto no vacía Búsquedas ni Comparación.')) { setData(blankCase()); setActive('estrategia'); status('Expediente nuevo.') }
           }} />
         </div>
       </details>

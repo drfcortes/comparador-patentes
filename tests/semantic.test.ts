@@ -58,3 +58,18 @@ describe('EPO OPS lookup response', () => {
     expect(publicationLink('javascript:alert(1)')).toBeUndefined()
   })
 })
+
+it('retains claims for formatting changes, parks claims after changing the publication, and restores their provenance', async()=>{
+  const { changeClaimPublication } = await import('../src/components/semantic/comparison')
+  const first = { id:'d1', number:'EP1000000A1', claims:'1. A conveyor.', title:'Conveyor', source:'EPO OPS' }
+  const formatted=changeClaimPublication(first,'ep 1.000.000-a1')
+  expect(formatted).toMatchObject({claims:first.claims,source:first.source})
+  const second=changeClaimPublication(formatted,'EP2000000A1')
+  expect(second.claims).toBe('')
+  expect(second.title).toBeUndefined()
+  expect(second.source).toBeUndefined()
+  expect(second.parked?.claims).toBe(first.claims)
+  const incomplete=changeClaimPublication(second,'')
+  expect(incomplete.claims).toBe('')
+  expect(changeClaimPublication(incomplete,'EP1000000A1')).toMatchObject(first)
+})

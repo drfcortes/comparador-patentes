@@ -118,8 +118,8 @@ export function importComparison(data: Case, raw: unknown): Case {
   const docs = [...data.docs]
   for (const item of asArray(raw)) {
     const record = asObject(item), number = str(record.number).trim(), title = str(record.title).trim(), id = str(record.id).trim()
-    if (!id || (!number && !title) || docs.some(d => d.id === id || (norm(number) && norm(d.number) === norm(number)))) continue
-    docs.push({ ...blankDoc(id), number, title })
+    if ((record.parked && !str(record.claims).trim()) || !id || (!number && !title) || docs.some(d => d.id === id || (norm(number) && norm(d.number) === norm(number)))) continue
+    docs.push({ ...blankDoc(id), number, title, cited: false })
   }
   return { ...data, docs }
 }

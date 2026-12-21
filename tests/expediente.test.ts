@@ -88,3 +88,12 @@ it('genera un PDF de búsqueda con estructura y enlace directo del documento', a
   expect(bytes.toString('latin1')).toContain('https://example.org/fuente-1')
   expect(bytes.toString('latin1').trimEnd()).toMatch(/%%EOF$/)
 })
+
+it('does not silently import a document with parked claims, or cite a newly imported reference',()=>{
+  const c=importComparison(blankCase(),[
+    {id:'parked',number:'EP1234567B1',claims:'',parked:{number:'EP1234567A1',claims:'1. Texto anterior.'}},
+    {id:'confirmed',number:'WO2345678A1',claims:'1. Texto correcto.'},
+  ])
+  expect(c.docs).toHaveLength(1)
+  expect(c.docs[0]).toMatchObject({number:'WO2345678A1',cited:false})
+})
