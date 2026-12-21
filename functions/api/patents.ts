@@ -97,7 +97,9 @@ async function fetchOps(path: string, init: RequestInit, limit: number, waitMs: 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), waitMs)
   try {
-    const response = await fetch(ops + path, { ...init, redirect: 'error', signal: controller.signal })
+    const response = await fetch(ops + path, { ...init, redirect: 'manual', signal: controller.signal })
+    // Reject redirects without forwarding OPS credentials to another endpoint.
+    if ([301, 302, 303, 307, 308].includes(response.status)) throw new ServiceError('La EPO devolvió una redirección no esperada.')
     return { status: response.status, ok: response.ok, body: response.ok ? await readLimited(response, limit) : '' }
   } catch (error) {
     if (error instanceof ServiceError) throw error
