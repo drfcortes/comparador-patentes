@@ -180,7 +180,7 @@ function Workbench({ caseId, onSelectCase }: {caseId: string; onSelectCase: (id:
       <header className="pc-header">
         <div className="pc-wrap pc-header-layout">
           <div className="pc-brand">
-            <span className="pc-brand-mark"><img src="/favicon.svg?v=platano" alt="" width={34} height={34} className="rounded-lg" /></span>
+            <span className="pc-brand-mark" style={{ background: 'transparent' }}><img src="/logo-platano.png" alt="" width={40} height={40} /></span>
             <div><h1>Comparador de Patentes</h1><p>Búsqueda y examen documental</p></div>
           </div>
           <nav aria-label="Áreas de trabajo" className="pc-nav">
