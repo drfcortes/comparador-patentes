@@ -33,20 +33,68 @@ export const formatCitation = (number: string, instrument: string) => (/^art[ií
 export const docDate = (date: string, label: string) => date.trim() ? (label.trim() || 'Fecha') + ': ' + formatDate(date) : ''
 export const docReference = (d: Case['docs'][number]) => [docLabel(d), docDate(d.date, d.dateLabel), d.parts.trim()].filter(Boolean).join('\n')
 export async function makeOficio(data: Case): Promise<Blob> {
-  const { Document, Packer, Paragraph, TextRun, ExternalHyperlink, AlignmentType, HeadingLevel, Footer, PageNumber } = await import('docx')
-  const plain = (text: string) => new Paragraph({ text, alignment: AlignmentType.JUSTIFIED, spacing: { after: 150 } })
-  const line = (label: string, value: string) => new Paragraph({ children: [new TextRun({ text: label + ': ', bold: true }), new TextRun(value)], spacing: { after: 108 } })
-  const heading = (text: string) => new Paragraph({ text, heading: HeadingLevel.HEADING_1, keepNext: true, spacing: { before: 200, after: 110 } })
-  const header = new Paragraph({ children: [new TextRun({ text: 'DIRECCIÓN DIVISIONAL DE PATENTES', bold: true }), new TextRun({ text: 'SUBDIRECCIÓN DE EXAMEN DE FONDO', break: 1 }), new TextRun({ text: 'PROYECTO DE OFICIO · PARA REVISIÓN', color: '5F6F80', break: 1, size: 18 })], alignment: AlignmentType.RIGHT, spacing: { after: 240 } })
-  const items = [header]
+  const [{ Document, Packer, Paragraph, TextRun, ExternalHyperlink, AlignmentType, HeadingLevel, Header, Footer, ImageRun, PageNumber }, { oficioMembrete, oficioPie }] = await Promise.all([
+    import('docx'), import('./oficioMembrete'),
+  ])
+  const plain = (text: string) => new Paragraph({ text, alignment: AlignmentType.JUSTIFIED, spacing: { after: 180 } })
+  const heading = (text: string) => new Paragraph({ text, heading: HeadingLevel.HEADING_1, keepNext: true, spacing: { before: 180, after: 100 } })
+  const brass = (text: string, size: number, lineBreak = 0) => new TextRun({ text, font: 'Arial', size, bold: true, break: lineBreak })
   const { meta } = data
-  if (meta.number.trim()) items.push(line('Expediente', meta.number.trim()))
-  if (meta.title.trim()) items.push(line('Denominación', meta.title.trim()))
-  if (meta.date.trim()) items.push(line('Fecha de solicitud', formatDate(meta.date)))
-  if (meta.issued.trim()) items.push(line('Fecha de oficio', formatDate(meta.issued)))
-  if (meta.subject.trim()) items.push(line('Asunto', meta.subject.trim()))
-  if (meta.applicant.trim()) items.push(line('Destinatario', meta.applicant.trim()))
-  items.push(...splitParagraphs(meta.intro).map(plain))
+  const kind = /^(?:MX[/_ -]*)?U[/_ -]*[0-9]/i.test(meta.number.trim()) ? 'Registro de Modelo de Utilidad'
+    : /^(?:MX[/_ -]*)?A[/_ -]*[0-9]/i.test(meta.number.trim()) ? 'Patente' : ''
+  const longDate = (value: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return ''
+    const date = new Date(value + 'T00:00:00Z')
+    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) return ''
+    return new Intl.DateTimeFormat('es-MX', { dateStyle: 'long', timeZone: 'UTC' }).format(date)
+  }
+  const band = (data: string, width: number, height: number, alt: string) => new Paragraph({
+    alignment: AlignmentType.CENTER, spacing: { before: 0, after: 0 },
+    children: [new ImageRun({ type: 'jpg', data: Uint8Array.from(atob(data), c => c.charCodeAt(0)), transformation: { width, height }, altText: { title: alt, description: alt, name: alt } })],
+  })
+  const items = [new Paragraph({ children: [
+    brass('DIRECCIÓN DIVISIONAL DE PATENTES', 20),
+    brass('SUBDIRECCIÓN DIVISIONAL DE EXAMEN DE FONDO DE', 16, 1),
+    brass('PATENTES ÁREAS MECÁNICA, ELÉCTRICA Y DE', 16, 1),
+    brass('REGISTROS DE DISEÑOS INDUSTRIALES Y MODELOS DE UTILIDAD', 16, 1),
+    brass('COORDINACIÓN DEPARTAMENTAL DE EXAMEN ÁREA DISEÑOS', 14, 1),
+    brass('INDUSTRIALES Y MODELOS DE UTILIDAD', 14, 1),
+  ], alignment: AlignmentType.RIGHT, keepNext: true, spacing: { after: 200, line: 220 } })]
+  if (meta.number.trim()) items.push(new Paragraph({
+    children: [new TextRun(kind ? 'Expediente de ' + kind + ' ' : 'Expediente '), new TextRun({ text: meta.number.trim(), bold: true, font: 'Arial' })],
+    spacing: { after: 130 }, keepNext: true,
+  }))
+  if (meta.subject.trim()) items.push(new Paragraph({
+    children: [new TextRun({ text: 'Asunto: ', bold: true }), new TextRun({ text: meta.subject.trim(), underline: {} })],
+    spacing: { after: 165 }, keepNext: true,
+  }))
+  const issued = longDate(meta.issued.trim())
+  if (issued) items.push(new Paragraph({ text: 'Ciudad de México, a ' + issued + '.', alignment: AlignmentType.RIGHT, spacing: { after: 220 }, keepNext: true }))
+  const recipient = splitParagraphs(meta.applicant)
+  if (recipient.length) {
+    for (const text of recipient) items.push(new Paragraph({ children: [new TextRun({ text, bold: true, font: 'Arial' })], keepNext: true, spacing: { after: 35 } }))
+    if (!recipient.some(t => /^presente\.?$/i.test(t))) items.push(new Paragraph({ text: 'PRESENTE.', spacing: { after: 175 } }))
+  }
+  const intro = splitParagraphs(meta.intro)
+  const filing = longDate(meta.date.trim())
+  const ref = (meta.number.trim() ? 'Su solicitud No. ' + meta.number.trim() : 'Su solicitud') +
+    (kind ? ' de ' + kind : '') + (meta.title.trim() ? ', denominada «' + meta.title.trim() + '»' : '') +
+    (filing ? ', presentada el ' + filing : '') + '.'
+  if ((meta.number.trim() || meta.title.trim() || filing) && !intro.some(text => /^ref\s*:/i.test(text))) {
+    items.push(new Paragraph({ children: [new TextRun({ text: 'REF: ', bold: true }), new TextRun(ref)], alignment: AlignmentType.JUSTIFIED, spacing: { after: 180 } }))
+  }
+  items.push(...intro.map(plain))
+  const examined = splitParagraphs(meta.examined || '')
+  if (examined.length) {
+    items.push(new Paragraph({ text: 'El examen fue realizado con base en los siguientes documentos de la solicitud:', keepNext: true, spacing: { after: 120 } }))
+    for (const value of examined) {
+      const separator = value.indexOf(':')
+      items.push(new Paragraph({
+        children: separator > 0 ? [new TextRun({ text: value.slice(0, separator + 1), bold: true }), new TextRun(value.slice(separator + 1))] : [new TextRun(value)],
+        indent: { left: 240 }, alignment: AlignmentType.JUSTIFIED, spacing: { after: 95 },
+      }))
+    }
+  }
   for (const chapter of renderedOffice(data)) {
     items.push(heading(chapter.number + '. ' + chapter.title.toLocaleUpperCase('es-MX')))
     for (const document of chapter.docs) {
@@ -74,10 +122,14 @@ export async function makeOficio(data: Case): Promise<Blob> {
   if (meta.sign.trim()) items.push(...splitParagraphs(meta.sign).map(text => new Paragraph({ text, alignment: AlignmentType.CENTER, spacing: { before: 100, after: 100 } })))
   const report = new Document({
     title: ['Proyecto de oficio', meta.number.trim()].filter(Boolean).join(' · '),
-    styles: { default: { document: { run: { font: 'Times New Roman', size: 22, color: '17263B' } }, heading1: { run: { font: 'Times New Roman', size: 22, bold: true, color: '17263B' } } } },
+    styles: { default: { document: { run: { font: 'Times New Roman', size: 20, color: '000000', language: { value: 'es-MX' } } }, heading1: { run: { font: 'Times New Roman', size: 20, bold: true, color: '000000' } } } },
     sections: [{
-      properties: { page: { size: { width: 11906, height: 16838 }, margin: { top: 1250, bottom: 1250, left: 1450, right: 1450 } } },
-      footers: { default: new Footer({ children: [new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun({ children: [PageNumber.CURRENT], size: 17, color: '64748B' })] })] }) },
+      properties: { page: { size: { width: 12240, height: 15840 }, margin: { top: 1800, bottom: 1600, left: 1080, right: 720, header: 270, footer: 230 } } },
+      headers: { default: new Header({ children: [band(oficioMembrete, 678, 95, 'Membrete de Economía e IMPI')] }) },
+      footers: { default: new Footer({ children: [
+        new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { after: 20 }, children: [new TextRun({ children: [PageNumber.CURRENT], size: 16 })] }),
+        band(oficioPie, 678, 81, 'Pie institucional del IMPI, 2026'),
+      ] }) },
       children: items,
     }],
   })

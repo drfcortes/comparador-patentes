@@ -1,0 +1,62 @@
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it } from 'vitest'
+import { makeOficio } from '../src/lib/expediente/exports'
+import { blankCase, blankDoc, blankFinding, exportProblem, restoreCase, removeCaseDocument } from '../src/lib/expediente/model'
+
+async function inspect(data: ReturnType<typeof blankCase>) {
+  const path = mkdtempSync(join(tmpdir(), 'formato-oficio-'))
+  try {
+    const artifact = join(path, 'oficio.docx')
+    writeFileSync(artifact, Buffer.from(await (await makeOficio(data)).arrayBuffer()))
+    const read = (entry: string) => execFileSync('unzip', ['-p', artifact, entry], { encoding: 'utf-8' })
+    return { xml: read('word/document.xml'), styles: read('word/styles.xml'), header: read('word/header1.xml'), footer: read('word/footer1.xml'), refs: read('word/_rels/document.xml.rels') }
+  } finally { rmSync(path, { recursive: true, force: true }) }
+}
+
+it('emite el DOCX en carta, con membrete, tipografía y distribución del oficio; conserva citas y capítulos', async () => {
+  const d = blankCase()
+  d.meta = { ...d.meta, number: 'MX/u/2026/999999', title: 'Pieza de prueba', date: '2026-12-01',
+    subject: 'Se informa 1er requisito de fondo.', issued: '2026-12-21',
+    applicant: 'Persona de prueba\nApoderada de Taller de prueba', intro: 'Introducción de prueba.', examined: 'Descripción: páginas 1 a 4.\nFiguras: 1 a 3.' }
+  d.docs = [{...blankDoc(), number: 'EP1234567A1', url: 'https://worldwide.espacenet.com/patent/search/family/TEST'}]
+  d.chapters.descripcion = { enabled: true, findings: [{...blankFinding(), where: 'Página 2, línea 3', problem: 'Falta identificar el componente.', request: 'Por lo anterior, deberá precisarlo.'}] }
+  d.chapters.estado.enabled = true
+  expect(exportProblem(d, 'oficio')).toBe('')
+  const { xml, styles, header, footer, refs } = await inspect(d)
+  expect(xml).toMatch(/<w:pgSz[^>]*w:w="12240"[^>]*w:h="15840"/)
+  expect(styles).toMatch(/Times New Roman[\s\S]*?w:sz w:val="20"/)
+  expect(header).toContain('<a:blip r:embed=')
+  expect(footer).toContain('Pie institucional del IMPI, 2026')
+  expect(footer).toContain('PAGE')
+  expect(refs).toContain(d.docs[0].url)
+  let last = -1
+  for (const value of ['Expediente de Registro de Modelo de Utilidad', 'Asunto:', 'Ciudad de México, a 21 de diciembre de 2026.', 'Persona de prueba', 'PRESENTE.', 'REF:', 'presentada el 1 de diciembre de 2026', 'Introducción de prueba.', 'documentos de la solicitud:', 'Descripción:', '1. DEL CAPÍTULO DESCRIPTIVO', '2. DEL ESTADO DE LA TÉCNICA']) {
+    const pos = xml.indexOf(value)
+    expect(pos, value).toBeGreaterThan(last)
+    last = pos
+  }
+  expect(xml).not.toContain('DE LA DENOMINACIÓN')
+})
+
+it('preserva un REF anterior y no inventa fechas, documentación ni destinatarios', async () => {
+  const d = blankCase()
+  d.meta = { ...d.meta, number: 'MX/u/2026/999998', date: '2026-02-31', issued: '', intro: 'REF: Texto previo del caso.\nLista previa sin modificar.' }
+  const { xml } = await inspect(d)
+  expect(xml.match(/REF:/g)).toHaveLength(1)
+  for (const value of ['Ciudad de México, a', '31 de febrero', 'PRESENTE.', 'documentos de la solicitud:']) expect(xml).not.toContain(value)
+  expect(xml).toContain('Lista previa sin modificar.')
+})
+
+it('preserva respaldos viejos y actualiza las referencias en documentos examinados', () => {
+  const d = blankCase()
+  delete d.meta.examined
+  expect(restoreCase(d)?.meta.examined).toBe('')
+  d.docs = [{...blankDoc(), number:'EP1234567A1'}]
+  d.meta.examined = 'Anexo citado: D1'
+  const removed = removeCaseDocument(d, d.docs[0].id)
+  expect(removed.meta.examined).toContain('Sustento retirado: D1')
+  expect(exportProblem(removed,'oficio')).toContain('Documentos examinados')
+})

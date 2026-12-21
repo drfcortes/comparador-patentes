@@ -5,6 +5,8 @@ export const CHAPTERS = [
   ['figuras', 'De las figuras'],
   ['reivindicaciones', 'Del capítulo reivindicatorio'],
   ['estado', 'Del estado de la técnica'],
+  ['insuficiencia', 'De la insuficiencia descriptiva'],
+  ['novedad', 'De la novedad'],
   ['resumen', 'Del resumen'],
   ['cumplimiento', 'Del cumplimiento de los requerimientos'],
 ] as const
@@ -27,7 +29,7 @@ export type NoveltyRow = { id: string; feature: string; statuses: Record<string,
 export type Finding = { id: string; where: string; problem: string; request: string; citations: string[] }
 export type Citation = { id: string; instrument: InstrumentId; article: string; version: string; url?: string }
 export type Chapter = { enabled: boolean; findings: Finding[] }
-export type Case = { version: 1; meta: { number: string; date: string; title: string; applicant: string; subject: string; issued: string; intro: string; sign: string }; docs: DocumentD[]; strategy: StrategyRow[]; novelty: NoveltyRow[]; chapters: Record<ChapterId, Chapter>; citations: Citation[]; report: { scope: string; classification: string; databases: string; queries: string; closing: string } }
+export type Case = { version: 1; meta: { number: string; date: string; title: string; applicant: string; subject: string; issued: string; intro: string; examined?: string; sign: string }; docs: DocumentD[]; strategy: StrategyRow[]; novelty: NoveltyRow[]; chapters: Record<ChapterId, Chapter>; citations: Citation[]; report: { scope: string; classification: string; databases: string; queries: string; closing: string } }
 export type ExportKind = 'estrategia' | 'novedad' | 'oficio' | 'informe'
 export const newId = (): string => crypto.randomUUID()
 export const blankDoc = (id = newId()): DocumentD => ({ id, number: '', title: '', date: '', dateLabel: 'Publicación', url: '', category: '', parts: '', claims: '', classification: '', comment: '', cited: true })
@@ -37,7 +39,7 @@ export const blankFinding = (): Finding => ({ id: newId(), where: '', problem: '
 export function blankCase(): Case {
   const chapters = {} as Case['chapters']
   for (const [id] of CHAPTERS) chapters[id] = { enabled: false, findings: [] }
-  return { version: 1, meta: { number: '', date: '', title: '', applicant: '', subject: '', issued: '', intro: '', sign: '' }, docs: [], strategy: [], novelty: [], chapters, citations: [], report: { scope: '', classification: '', databases: '', queries: '', closing: '' } }
+  return { version: 1, meta: { number: '', date: '', title: '', applicant: '', subject: '', issued: '', intro: '', examined: '', sign: '' }, docs: [], strategy: [], novelty: [], chapters, citations: [], report: { scope: '', classification: '', databases: '', queries: '', closing: '' } }
 }
 const asObject = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {}
 const asArray = (v: unknown): unknown[] => Array.isArray(v) ? v.slice(0, 400) : []
@@ -99,7 +101,7 @@ function updateReferenceProse(data: Case, rewrite: (text: string) => string): Ca
     return [id,{...ch,findings:ch.findings.map(f=>({...f,where:rewrite(f.where),problem:rewrite(f.problem),request:rewrite(f.request)}))}]
   })) as Case['chapters']
   return { ...data, chapters,
-    meta:{...data.meta, subject:rewrite(data.meta.subject), intro:rewrite(data.meta.intro), sign:rewrite(data.meta.sign)},
+    meta:{...data.meta, subject:rewrite(data.meta.subject), intro:rewrite(data.meta.intro), examined:rewrite(data.meta.examined || ''), sign:rewrite(data.meta.sign)},
     report:{...data.report,scope:rewrite(data.report.scope),closing:rewrite(data.report.closing)},
     docs:data.docs.map(d=>({...d,parts:rewrite(d.parts),claims:rewrite(d.claims),comment:rewrite(d.comment)})),
     novelty:data.novelty.map(n=>({...n,feature:rewrite(n.feature)})),
@@ -143,7 +145,7 @@ function missingReferences(data: Case, kind: 'oficio' | 'informe' | 'novedad') {
   const live = new Set(data.docs.flatMap((d,i) => docLabel(d) ? [dLabel(i)] : []))
   const fields: [string, string][] = []
   if (kind === 'oficio') {
-    fields.push(['Asunto', data.meta.subject], ['Introducción', data.meta.intro], ['Firma', data.meta.sign])
+    fields.push(['Asunto', data.meta.subject], ['Introducción', data.meta.intro], ['Documentos examinados', data.meta.examined || ''], ['Firma', data.meta.sign])
     for (const ch of renderedOffice(data)) {
       ch.findings.forEach((f,i) => fields.push(
         ['Requisito '+ch.number+'.'+(i+1)+' · ubicación',f.where],

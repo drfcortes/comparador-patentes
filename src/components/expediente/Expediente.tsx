@@ -242,15 +242,16 @@ export function Expediente() {
         </div>}
       </div>}
       {active === 'oficio' && <div className="space-y-3">
-        <p className={subtle}>Incluye solo apartados con observaciones. El Word los renumera en el orden mostrado y conserva los enlaces directos.</p>
+        <p className={subtle}>El Word sale en tamaño carta con el membrete institucional. Incluye solo los apartados seleccionados que tienen contenido, renumerados y con sus enlaces.</p>
         <details className="rounded-lg border border-slate-200 p-3">
           <summary className={summaryStyle}>Encabezado, introducción y firma</summary>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <Field label="Asunto" value={data.meta.subject} onChange={v => patchMeta('subject', v)} />
             <Field label="Fecha del oficio" type="date" value={data.meta.issued} onChange={v => patchMeta('issued', v)} />
-            <Field label="Destinatario" value={data.meta.applicant} onChange={v => patchMeta('applicant', v)} />
+            <Field label="Destinatario" value={data.meta.applicant} onChange={v => patchMeta('applicant', v)} lines={2} />
             <Field label="Firma o cierre" value={data.meta.sign} onChange={v => patchMeta('sign', v)} lines={2} />
-            <div className="sm:col-span-2"><Field label="Introducción y documentación originalmente presentada" value={data.meta.intro} onChange={v => patchMeta('intro', v)} lines={3} /></div>
+            <div className="sm:col-span-2"><Field label="Introducción y fundamento del examen" value={data.meta.intro} onChange={v => patchMeta('intro', v)} lines={3} /></div>
+            <div className="sm:col-span-2"><Field label="Documentos examinados (uno por renglón)" value={data.meta.examined || ''} onChange={v => patchMeta('examined', v)} placeholder="Descripción: páginas 1 a 4, como originalmente fueron presentadas." lines={4} /></div>
           </div>
         </details>
         <details className="rounded-lg border border-slate-200 p-3">
