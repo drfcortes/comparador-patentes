@@ -1,4 +1,4 @@
-import { BASE_INTRO, OFFICE_DEPARTMENT, OFFICE_EXAMINED, citedItems, correctionText, officeHeader, officeParagraphs, dLabel, docLabel, exportProblem, formatDate, noveltyAoa, renderedOffice, safeLink, searchAoa, SOURCES, type Case, type ExportKind } from './model'
+import { BASE_INTRO, OFFICE_DEPARTMENT, OFFICE_EXAMINED, OFFICE_FONT, emphasizeOfficeText, citedItems, correctionText, officeHeader, officeParagraphs, dLabel, docLabel, exportProblem, formatDate, noveltyAoa, renderedOffice, safeLink, searchAoa, SOURCES, type Case, type ExportKind } from './model'
 import { oficioMembrete, oficioPie } from './oficioMembrete'
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
@@ -38,7 +38,7 @@ export async function makeOficio(data: Case): Promise<Blob> {
   const heading = (text: string) => new Paragraph({ text, heading: HeadingLevel.HEADING_1, keepNext: true, spacing: { before: 180, after: 100 } })
   const brass = (text: string, size: number, lineBreak = 0) => new TextRun({ text, font: 'Arial', size, bold: true, break: lineBreak })
   const { meta } = data
-  const { kind, issued, ref, writtenRef, recipient, introduction, examined, present } = officeHeader(data)
+  const { kind, issued, ref, writtenRef, refEmphasis, recipient, introduction, examined, present } = officeHeader(data)
   const band = (data: string, width: number, height: number, alt: string) => new Paragraph({
     alignment: AlignmentType.CENTER, spacing: { before: 0, after: 0 },
     children: [new ImageRun({ type: 'jpg', data: Uint8Array.from(atob(data), c => c.charCodeAt(0)), transformation: { width, height }, altText: { title: alt, description: alt, name: alt } })],
@@ -50,24 +50,24 @@ export async function makeOficio(data: Case): Promise<Blob> {
     spacing: { after: 130 }, keepNext: true,
   }))
   if (meta.subject.trim()) items.push(new Paragraph({
-    children: [new TextRun({ text: 'Asunto: ', bold: true }), new TextRun({ text: meta.subject.trim(), underline: {} })],
+    children: [new TextRun({ text: 'Asunto: ', bold: true, font: 'Arial Black' }), new TextRun({ text: meta.subject.trim(), bold: true, underline: {} })],
     spacing: { after: 165 }, keepNext: true,
   }))
-  if (issued) items.push(new Paragraph({ text: 'Ciudad de México, a ' + issued + '.', alignment: AlignmentType.RIGHT, spacing: { after: 220 }, keepNext: true }))
+  if (issued) items.push(new Paragraph({ children: [new TextRun('Ciudad de México, a '), new TextRun({ text: issued, bold: true }), new TextRun('.')], alignment: AlignmentType.RIGHT, spacing: { after: 220 }, keepNext: true }))
   if (recipient.length) {
     for (const text of recipient) items.push(new Paragraph({ children: [new TextRun({ text, bold: true, font: 'Arial' })], keepNext: true, spacing: { after: 35 } }))
     if (present) items.push(new Paragraph({ text: 'PRESENTE.', spacing: { after: 175 } }))
   }
-  if (ref && !writtenRef.length) {
-    items.push(new Paragraph({ children: [new TextRun({ text: 'REF: ', bold: true }), new TextRun(ref)], alignment: AlignmentType.JUSTIFIED, spacing: { after: 180 } }))
+  for (const line of writtenRef.length ? writtenRef : ref ? ['REF: ' + ref] : []) {
+    items.push(new Paragraph({ children: emphasizeOfficeText(line,refEmphasis).map(run => new TextRun(run)),
+      alignment: AlignmentType.JUSTIFIED, spacing: { after: 180 } }))
   }
-  items.push(...writtenRef.map(plain))
   const chapters = renderedOffice(data)
   const legal = (citations: ReturnType<typeof citedItems>, begin: string) => new Paragraph({
     children: [...citations.flatMap((c, i) => {
       const source = SOURCES.find(s => s.id === c.instrument)!
       return [new TextRun({ text: i ? '; ' : begin }), new ExternalHyperlink({ link: safeLink(c.url || '') || source.url,
-        children: [new TextRun({ text: formatCitation(c.article, source.name), style: 'Hyperlink' })] })]
+        children: [new TextRun({ text: formatCitation(c.article, source.name), style: 'Hyperlink', bold: true })] })]
     }), new TextRun('.')], alignment: AlignmentType.JUSTIFIED, spacing: { after: 145 },
   })
   if (introduction.length) items.push(...introduction.map(plain))
@@ -107,7 +107,7 @@ export async function makeOficio(data: Case): Promise<Blob> {
   if (meta.sign.trim()) items.push(...officeParagraphs(meta.sign).map(text => new Paragraph({ text, alignment: AlignmentType.CENTER, spacing: { before: 100, after: 100 } })))
   const report = new Document({
     title: ['Proyecto de oficio', meta.number.trim()].filter(Boolean).join(' · '),
-    styles: { default: { document: { run: { font: 'Times New Roman', size: 20, color: '000000', language: { value: 'es-MX' } } }, heading1: { run: { font: 'Times New Roman', size: 20, bold: true, color: '000000' } } } },
+    styles: { default: { document: { run: { font: OFFICE_FONT, size: 20, color: '000000', language: { value: 'es-MX' } } }, heading1: { run: { font: OFFICE_FONT, size: 20, bold: true, color: '000000' } } } },
     sections: [{
       properties: { page: { size: { width: 12240, height: 15840 }, margin: { top: 1800, bottom: 1600, left: 1080, right: 720, header: 270, footer: 230 } } },
       headers: { default: new Header({ children: [band(oficioMembrete, 678, 95, 'Membrete de Economía e IMPI')] }) },

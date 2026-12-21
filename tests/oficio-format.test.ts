@@ -27,18 +27,19 @@ it('emite el DOCX en carta, con membrete, tipografía y distribución del oficio
   expect(exportProblem(d, 'oficio')).toBe('')
   const { xml, styles, header, footer, refs } = await inspect(d)
   expect(xml).toMatch(/<w:pgSz[^>]*w:w="12240"[^>]*w:h="15840"/)
-  expect(styles).toMatch(/Times New Roman[\s\S]*?w:sz w:val="20"/)
+  expect(styles).toMatch(/Noto Sans[\s\S]*?w:sz w:val="20"/)
   expect(header).toContain('<a:blip r:embed=')
   expect(footer).toContain('Pie institucional del IMPI, 2026')
   expect(footer).toContain('PAGE')
   expect(refs).toContain(d.docs[0].url)
   let last = -1
-  for (const value of ['Expediente de Registro de Modelo de Utilidad', 'Asunto:', 'Ciudad de México, a 21 de diciembre de 2026.', 'Persona de prueba', 'PRESENTE.', 'REF:', 'presentada el 1 de diciembre de 2026', 'Introducción de prueba.', 'documentos de la solicitud:', 'Descripción:', '1. DEL CAPÍTULO DESCRIPTIVO', '2. DEL ESTADO DE LA TÉCNICA']) {
-    const pos = xml.indexOf(value)
+  for (const value of ['Expediente de Registro de Modelo de Utilidad', 'Asunto:', '21 de diciembre de 2026', 'Persona de prueba', 'PRESENTE.', 'REF:', '1 de diciembre de 2026', 'Introducción de prueba.', 'documentos de la solicitud:', 'Descripción:', '1. DEL CAPÍTULO DESCRIPTIVO', '2. DEL ESTADO DE LA TÉCNICA']) {
+    const pos = xml.indexOf(value, last + 1)
     expect(pos, value).toBeGreaterThan(last)
     last = pos
   }
   expect(xml).not.toContain('DE LA DENOMINACIÓN')
+  expect(xml).toMatch(/<w:r><w:rPr><w:b\/><w:bCs\/><\/w:rPr><w:t[^>]*>1 de diciembre de 2026<\/w:t>/)
 })
 
 it('preserva un REF anterior y no inventa fechas, documentación ni destinatarios', async () => {

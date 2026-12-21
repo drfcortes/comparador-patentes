@@ -1,8 +1,10 @@
-import { lazy, Suspense, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, ArrowUpRight, Check, ChevronRight, ClipboardCopy, FileText, Files, GitCompareArrows, Plus, Scale, Search, Trash2, Upload } from 'lucide-react'
+import { WorkspaceBar } from './components/expediente/WorkspaceBar'
+import { ACTIVE_CASE, initializeWorkspace, listWorkspaceCases, readDraft, writeDraft, WORKSPACE_KEY, workspaceChange } from './lib/expediente/workspace'
 import { StrategyEditor } from './components/StrategyEditor'
 import { generateVariants, type SearchOperator, type SearchVariant } from './utils/queryBuilder'
-import { blankConcept, loadStrategy, readStrategyDraft, strategyKey, validateConcepts, type SearchConcept } from './utils/strategy'
+import { blankConcept, loadStrategy, readStrategyDraft, validateConcepts, type SearchConcept } from './utils/strategy'
 
 const SemanticCompare = lazy(() => import('./components/SemanticCompare').then(module => ({ default: module.SemanticCompare })))
 const Expediente = lazy(() => import('./components/expediente/Expediente').then(module => ({ default: module.Expediente })))
@@ -58,22 +60,60 @@ function QueryRow({ variant, index, engine, copied, onCopy }: {
 const pending = <p className="pc-empty" role="status">Cargando espacio de trabajo…</p>
 
 export default function App() {
+  const [scope, setScope] = useState(() => {
+    try { return { id: initializeWorkspace(localStorage), version: 0 } } catch { return { id: '', version: 0 } }
+  })
+  function selectCase(id: string, openOffice = false) {
+    localStorage.setItem(ACTIVE_CASE,id)
+    if (openOffice) window.history.replaceState(window.history.state, '', '#entrega')
+    setScope(previous => ({ id, version: previous.version + 1 }))
+  }
+  return <Workbench key={scope.id + ':' + scope.version} caseId={scope.id} onSelectCase={selectCase} />
+}
+function Workbench({ caseId, onSelectCase }: {caseId: string; onSelectCase: (id: string, openOffice?: boolean) => void}) {
+  const [cases,setCases] = useState(() => { try { return listWorkspaceCases(localStorage) } catch { return [] } })
+  function refreshCases() { try { setCases(listWorkspaceCases(localStorage)) } catch { /* current list stays available */ } }
+  useEffect(() => {
+    const refresh = () => { try { setCases(listWorkspaceCases(localStorage)) } catch { /* storage unavailable */ } }
+    const external = (e: StorageEvent) => { if (!e.key || e.key.startsWith(WORKSPACE_KEY)) refresh() }
+    window.addEventListener(workspaceChange,refresh)
+    window.addEventListener('storage',external)
+    return () => { window.removeEventListener(workspaceChange,refresh); window.removeEventListener('storage',external) }
+  }, [])
+  const record = cases.find(value => value.id === caseId)
+  const [storedOptions] = useState(() => {
+    try {
+      const raw = JSON.parse(readDraft(localStorage,caseId,'searchOptions') || '{}') as Record<string, unknown>
+      return { operator: raw.operator === '=' ? '=' as const : 'any' as const,
+        engine: raw.engine === 'wipo' ? 'wipo' as const : 'espacenet' as const,
+        query: typeof raw.query === 'string' ? raw.query.slice(0,2000) : '' }
+    } catch { return { operator:'any' as const, engine:'espacenet' as const, query:'' } }
+  })
+
   const [activeTab, setActiveTab] = useState<Tab>(() => window.location.hash === '#entrega' ? 'documentos' : 'busquedas')
   const [visited, setVisited] = useState<Set<Tab>>(() => new Set(window.location.hash === '#entrega' ? ['busquedas', 'documentos'] : ['busquedas']))
   const [concepts, setConcepts] = useState<SearchConcept[]>(() => {
-    try { return readStrategyDraft(localStorage.getItem(strategyKey)) }
+    try { return readStrategyDraft(readDraft(localStorage,caseId,'strategy')) }
     catch { return [] }
   })
   const [fileName, setFileName] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
-  const [operator, setOperator] = useState<SearchOperator>('any')
-  const [engine, setEngine] = useState<Engine>('espacenet')
-  const [quickQuery, setQuickQuery] = useState('')
+  const [operator, setOperator] = useState<SearchOperator>(storedOptions.operator)
+  const [engine, setEngine] = useState<Engine>(storedOptions.engine)
+  const [quickQuery, setQuickQuery] = useState(storedOptions.query)
   const [copied, setCopied] = useState<string | null>(null)
   const [storageUnavailable, setStorageUnavailable] = useState(false)
   const importControl = useRef<HTMLInputElement>(null)
   const revision = useRef(0)
+  const [optionsFailure, setOptionsFailure] = useState(false)
+  useEffect(() => {
+    if (!caseId) return
+    try {
+      writeDraft(localStorage,caseId,'searchOptions',JSON.stringify({ operator, engine, query:quickQuery }))
+      queueMicrotask(() => setOptionsFailure(false))
+    } catch { queueMicrotask(() => setOptionsFailure(true)) }
+  },[caseId,operator,engine,quickQuery])
 
   const validationError = useMemo(() => validateConcepts(concepts), [concepts])
   const variants = useMemo(
@@ -97,7 +137,7 @@ export default function App() {
     setConcepts(next)
     setCopied(null)
     try {
-      localStorage.setItem(strategyKey, JSON.stringify(next))
+      writeDraft(localStorage,caseId,'strategy',JSON.stringify(next))
       setStorageUnavailable(false)
     } catch {
       setStorageUnavailable(true)
@@ -153,6 +193,8 @@ export default function App() {
       </header>
 
       <main id="comparador-contenido" tabIndex={-1} className="pc-wrap pc-main">
+        {record ? <WorkspaceBar record={record} cases={cases} onSelect={onSelectCase} refresh={refreshCases} /> : <p className="pc-message pc-warning" role="alert">No se pudo abrir el guardado local. No cierres esta página sin respaldar tu trabajo.</p>}
+        {optionsFailure && <p className="pc-message pc-warning" role="alert">No se pudieron guardar la consulta rápida ni sus opciones.</p>}
         <section hidden={activeTab !== 'busquedas'} aria-labelledby="search-title">
           <div className="mx-auto max-w-[56rem]">
             <div className="pc-panel">
@@ -243,12 +285,12 @@ export default function App() {
         {visited.has('comparacion') && (
           <section hidden={activeTab !== 'comparacion'} aria-label="Comparación de reivindicaciones" className="pc-panel pc-workspace-panel">
             <p className="pc-muted mb-3">D1, D2 y D3 identifican los documentos de referencia en el orden en que los agregas, no las reivindicaciones.</p>
-            <Suspense fallback={pending}><SemanticCompare concepts={concepts} exact={operator === '='} /></Suspense>
+            <Suspense fallback={pending}><SemanticCompare caseId={caseId} concepts={concepts} exact={operator === '='} /></Suspense>
           </section>
         )}
         {visited.has('documentos') && (
           <section hidden={activeTab !== 'documentos'} aria-label="Documentos del expediente" className="pc-panel pc-workspace-panel">
-            <Suspense fallback={pending}><Expediente /></Suspense>
+            <Suspense fallback={pending}><Expediente caseId={caseId} /></Suspense>
           </section>
         )}
         {activeTab === 'pares' && (

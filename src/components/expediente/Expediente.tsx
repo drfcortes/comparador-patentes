@@ -1,12 +1,13 @@
-import { useEffect, useId, useState, type ChangeEvent, type FocusEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ChangeEvent, type FocusEvent, type ReactNode } from 'react'
 import { Archive, ArrowDownToLine, BookOpen, ClipboardCheck, ExternalLink, FileSpreadsheet, FileText, Import, Plus, Trash2 } from 'lucide-react'
 import {
-  EXAMINED_DOCUMENTS, emptyExaminedDoc, DEFAULT_CASE_NUMBER, OFFICE_SUBJECTS, caseYear, changeCaseYear, normalizeCaseNumber, BASE_INTRO, CHAPTER_LEADS, CORRECTION_START, OFFICE_DEPARTMENT, OFFICE_EXAMINED, chapterPresets, citedItems, correctionText, officeHeader, officeParagraphs, instrumentAllowed, regimeAt, setOfficeCitation, appendCaseDocument, blankCase, blankFinding, blankNovelty, blankStrategy, CASE_KEY, CHAPTERS, dLabel, docLabel, removeCaseDocument, changeCaseDocumentNumber, publicationReferenceLink, exportProblem,
+  EXAMINED_DOCUMENTS, emptyExaminedDoc, DEFAULT_CASE_NUMBER, OFFICE_SUBJECTS, caseYear, changeCaseYear, normalizeCaseNumber, BASE_INTRO, CHAPTER_LEADS, CORRECTION_START, OFFICE_DEPARTMENT, OFFICE_EXAMINED, OFFICE_FONT, emphasizeOfficeText, chapterPresets, citedItems, correctionText, officeHeader, officeParagraphs, instrumentAllowed, regimeAt, setOfficeCitation, appendCaseDocument, blankCase, blankFinding, blankNovelty, blankStrategy, CHAPTERS, dLabel, docLabel, removeCaseDocument, changeCaseDocumentNumber, publicationReferenceLink, exportProblem,
   importComparison, importStrategy, newId, renderedOffice, restoreCase, safeLink, SOURCES, STATUS, terms,
   type Case, type Chapter, type ChapterId, type Citation, type DocumentD, type ExaminedDoc, type ExportKind, type Finding,
   type InstrumentId, type NoveltyStatus, type StrategyRow,
 } from '../../lib/expediente/model'
 import { caseBackupName, exportCase, saveBlob, docDate, formatCitation } from '../../lib/expediente/exports'
+import { readDraft, writeDraft, workspaceChange, type DraftSlot } from '../../lib/expediente/workspace'
 import { oficioMembrete, oficioPie } from '../../lib/expediente/oficioMembrete'
 
 const fieldStyle = 'min-w-0 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-500 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20'
@@ -86,8 +87,8 @@ function Add({ label, onClick, icon }: { label: string; onClick: () => void; ico
 function Remove({ label, onClick }: { label: string; onClick: () => void }) {
   return <button className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-700" type="button" title={label} onClick={onClick}><Trash2 size={13} aria-hidden="true" />{label}</button>
 }
-function loadStorage(key: string): unknown {
-  try { return JSON.parse(localStorage.getItem(key) || 'null') as unknown } catch { return null }
+function loadStorage(caseId: string, slot: DraftSlot): unknown {
+  try { return JSON.parse(readDraft(localStorage,caseId,slot) || 'null') as unknown } catch { return null }
 }
 const updateById = <T extends { id: string }>(rows: T[], id: string, patch: Partial<T>): T[] => rows.map(row => row.id === id ? { ...row, ...patch } : row)
 const deleteById = <T extends { id: string }>(rows: T[], id: string): T[] => rows.filter(row => row.id !== id)
@@ -137,27 +138,31 @@ function CitationPicker({ data, section, selected, onToggle }: {
     </label>}
   </details>
 }
-function OfficePreview({ data }: { data: Case }) {
-  const { kind, issued, ref, writtenRef, recipient, introduction, examined, present } = officeHeader(data)
+function OfficePreview({ data, previewRef }: { data: Case; previewRef: React.RefObject<HTMLDetailsElement | null> }) {
+  const { kind, issued, ref, writtenRef, refEmphasis, recipient, introduction, examined, present } = officeHeader(data)
   const chapters = renderedOffice(data)
+  const emptySections = CHAPTERS.filter(([id]) => data.chapters[id].enabled && !chapters.some(chapter => chapter.id === id)).map(([,label]) => label)
   const issues = exportProblem(data, 'oficio')
   const text = (rows: string[]) => rows.map((row, index) => <p key={index} className="my-2 whitespace-pre-wrap break-words">{row}</p>)
   const legal = (citations: Citation[], prefix: string) => citations.length > 0 && <p className="my-2">{prefix}{citations.map((c,i) => {
     const source = SOURCES.find(s => s.id === c.instrument)!
-    return <span key={c.id}>{i ? '; ' : ''}<a className="underline" href={safeLink(c.url || '') || source.url} target="_blank" rel="noreferrer">{formatCitation(c.article,source.name)}</a></span>
+    return <span key={c.id}>{i ? '; ' : ''}<a className="font-bold underline" href={safeLink(c.url || '') || source.url} target="_blank" rel="noreferrer">{formatCitation(c.article,source.name)}</a></span>
   })}.</p>
-  return <details className="rounded-xl border border-[#bdcf9e] bg-[#f5f8ed] p-3">
+  return <details ref={previewRef} className="scroll-mt-4 rounded-xl border border-[#bdcf9e] bg-[#f5f8ed] p-3">
     <summary className={summaryStyle}>Ver oficio completo</summary>
-    <p className={subtle + ' mt-2'}>El texto se actualiza al editar. Los saltos de página se aplican al descargar en Word.</p>
+    <p className={subtle + ' mt-2'}>La vista se actualiza al editar. Los apartados vacíos no salen en el Word. Los saltos de página se aplican al descargar.</p>
+    {emptySections.length > 0 && <p className={subtle + ' mt-1'}>Apartados marcados que aún no aparecen porque están vacíos: {emptySections.join('; ')}.</p>}
     {issues && <p className="mt-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-900" role="status">{issues}</p>}
-    <article aria-label="Vista previa del oficio" className="mx-auto mt-3 max-w-3xl rounded border border-slate-200 bg-white p-4 font-serif text-sm leading-relaxed text-slate-950 sm:p-8">
+    <article aria-label="Vista previa del oficio" className="mx-auto mt-3 max-w-3xl rounded border border-slate-200 bg-white p-4 text-[13.33px] leading-relaxed text-slate-950 sm:p-8" style={{ fontFamily: OFFICE_FONT + ", Arial, sans-serif" }}>
       <img src={'data:image/jpeg;base64,' + oficioMembrete} alt="Logotipos institucionales de Economía e IMPI" className="w-full" />
       <div className="my-3 text-right font-sans text-xs font-semibold">{OFFICE_DEPARTMENT.map(line => <div key={line}>{line}</div>)}</div>
       {data.meta.number.trim() && <p>Expediente{kind ? ' de ' + kind : ''} <b>{data.meta.number.trim()}</b></p>}
-      {data.meta.subject.trim() && <p><b>Asunto:</b> <u>{data.meta.subject.trim()}</u></p>}
-      {issued && <p className="my-2 text-right">Ciudad de México, a {issued}.</p>}
+      {data.meta.subject.trim() && <p><b style={{fontFamily:"Arial Black, Arial, sans-serif"}}>Asunto:</b> <b><u>{data.meta.subject.trim()}</u></b></p>}
+      {issued && <p className="my-2 text-right">Ciudad de México, a <b>{issued}</b>.</p>}
       {recipient.length > 0 && <div className="my-2">{recipient.map((line,i) => <b className="block" key={i}>{line}</b>)}{present && <p>PRESENTE.</p>}</div>}
-      {writtenRef.length ? text(writtenRef) : ref && <p className="my-2"><b>REF:</b> {ref}</p>}
+       {(writtenRef.length ? writtenRef : ref ? ['REF: ' + ref] : []).map((line,i) =>
+        <p key={i} className="my-2 whitespace-pre-wrap break-words">{emphasizeOfficeText(line,refEmphasis).map((run,index) =>
+          run.bold ? <b key={index}>{run.text}</b> : <span key={index}>{run.text}</span>)}</p>)}
       {text(introduction.length ? introduction : chapters.length ? [BASE_INTRO] : [])}
       {legal(citedItems(data,data.introCitations || []),'El examen de fondo se realiza con fundamento en el ')}
       {examined.length > 0 && <><p className="mt-2">{OFFICE_EXAMINED}</p>{text(examined)}</>}
@@ -179,8 +184,16 @@ function OfficePreview({ data }: { data: Case }) {
     </article>
   </details>
 }
-export function Expediente() {
-  const [data, setData] = useState<Case>(() => restoreCase(loadStorage(CASE_KEY)) || blankCase())
+export function Expediente({ caseId }: { caseId: string }) {
+  const [data, setData] = useState<Case>(() => restoreCase(loadStorage(caseId,'office')) || blankCase())
+  const preview = useRef<HTMLDetailsElement>(null)
+  function showOffice() {
+    const node = preview.current
+    if (!node) return
+    node.open = true
+    node.querySelector('summary')?.focus({ preventScroll: true })
+    node.scrollIntoView({ block: 'start' })
+  }
   const frame = regimeAt(data.meta.date)
   const [active, setActive] = useState<ExportKind>('estrategia')
   const [notice, setNotice] = useState('')
@@ -188,9 +201,10 @@ export function Expediente() {
   const [storageError, setStorageError] = useState(false)
   const [busy, setBusy] = useState(false)
   useEffect(() => {
-    try { localStorage.setItem(CASE_KEY, JSON.stringify(data)); queueMicrotask(() => setStorageError(false)) }
+    try { writeDraft(localStorage,caseId,'office',JSON.stringify(data)); queueMicrotask(() => setStorageError(false)) }
     catch { queueMicrotask(() => setStorageError(true)) }
-  }, [data])
+  }, [caseId,data])
+  useEffect(() => { window.dispatchEvent(new Event(workspaceChange)) }, [data.meta.number,data.meta.title])
   function status(message: string) { setError(''); setNotice(message) }
   function failure(message: string) { setNotice(''); setError(message) }
   function patchMeta(key: keyof Case['meta'], value: string) { setData(previous => ({ ...previous, meta: { ...previous.meta, [key]: value } })) }
@@ -208,18 +222,6 @@ export function Expediente() {
     if (!window.confirm('¿Quitar este documento del expediente? Las demás citas se ajustan solas. Las menciones al documento retirado quedarán señaladas para revisar. No se modifica Comparación.')) return
     setData(previous => removeCaseDocument(previous, id))
   }
-  async function importBackup(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.currentTarget.files?.[0]
-    event.currentTarget.value = ''
-    if (!file) return
-    try {
-      if (file.size > 8_000_000) throw new Error('El respaldo sobrepasa 8 MB.')
-      const result = restoreCase(JSON.parse(await file.text()))
-      if (!result) throw new Error('El archivo no es un respaldo de expediente compatible.')
-      if (!window.confirm('¿Abrir este respaldo y sustituir los documentos de Mi entrega? Los borradores de Búsquedas y Comparación no se cambian.')) return
-      setData(result); status('Respaldo abierto.')
-    } catch (e) { failure(e instanceof SyntaxError ? 'El archivo no contiene un JSON válido.' : e instanceof Error ? e.message : 'No se pudo abrir el archivo.') }
-  }
   function confirmWorkingImport(source: string, labels: string[]) {
     const destination = data.meta.number.trim() || 'expediente sin número'
     const preview = labels.slice(0, 8).map(label => '• ' + label).join('\n')
@@ -227,14 +229,14 @@ export function Expediente() {
     return window.confirm('¿Importar desde ' + source + ' a ' + destination + '?\n\n' + preview + extra + '\n\nConfirma que este borrador corresponde a tu expediente.')
   }
   function bringFromComparison() {
-    const next = importComparison(data, loadStorage('comparador-documentos-semanticos-v2') ?? loadStorage('comparador-documentos-semanticos-v1'))
+    const next = importComparison(data, loadStorage(caseId,'comparison'))
     const added = next.docs.slice(data.docs.length)
     if (!added.length) { status('No hay documentos nuevos en Comparación.'); return }
     if (!confirmWorkingImport('Comparación', added.map(docLabel))) return
     setData(next); status('Documentos importados: ' + added.length + '. Marca cuáles deseas citar.')
   }
   function bringFromSearch() {
-    const next = importStrategy(data, loadStorage('comparador-estrategia-v1'))
+    const next = importStrategy(data, loadStorage(caseId,'strategy'))
     const added = next.strategy.slice(data.strategy.length)
     if (!added.length) { status('No hay filas nuevas habilitadas en Búsquedas.'); return }
     if (!confirmWorkingImport('Búsquedas', added.map(row => row.concept || terms(row)[0] || 'Concepto sin título'))) return
@@ -252,22 +254,8 @@ export function Expediente() {
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
         <h2 id="expediente-title" className="text-xl font-bold text-slate-950 sm:text-2xl">Mi entrega</h2>
-        <p className={subtle}>Elige un documento para empezar. Tu borrador se guarda en este navegador.</p>
+        <p className={subtle}>Elige uno de los cuatro documentos de esta solicitud.</p>
       </div>
-      <details className="relative">
-        <summary className={summaryStyle + ' border border-slate-300 bg-white px-3 py-2'}>Respaldo local</summary>
-        <div className="mt-1 flex flex-wrap gap-2 rounded-lg border border-slate-200 bg-white p-2 sm:absolute sm:right-0 sm:z-10 sm:w-60">
-          <Add label="Guardar respaldo" icon={<Archive size={14} aria-hidden="true" />} onClick={() => {
-            saveBlob(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), caseBackupName(data)); status('Respaldo local preparado.')
-          }} />
-          <label className={lightBtn + ' cursor-pointer focus-within:outline-2 focus-within:outline-teal-700'}><Import size={14} aria-hidden="true" />Abrir respaldo
-            <input className="sr-only" type="file" accept=".json,application/json" onChange={event => void importBackup(event)} />
-          </label>
-          <Remove label="Nuevo expediente" onClick={() => {
-            if (window.confirm('¿Empezar un expediente vacío en Mi entrega? Guarda primero un respaldo si quieres conservar el actual. Esto no vacía Búsquedas ni Comparación.')) { setData(blankCase()); setActive('estrategia'); status('Expediente nuevo.') }
-          }} />
-        </div>
-      </details>
     </div>
     <nav aria-label="Documentos de mi entrega" className="grid grid-cols-2 gap-2 lg:grid-cols-4">
       {tools.map(({ id, title, export: format, icon: Icon }) => (
@@ -279,7 +267,7 @@ export function Expediente() {
         </button>
       ))}
     </nav>
-    {storageError && <p role="alert" className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">El navegador no pudo guardar los cambios. Descarga un respaldo antes de salir.</p>}
+    {storageError && <div role="alert" className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">El navegador no pudo guardar los cambios. Descarga un respaldo antes de salir. <Add label="Respaldar borrador no guardado" icon={<Archive size={14} aria-hidden="true" />} onClick={() => saveBlob(new Blob([JSON.stringify(data)],{ type:'application/json' }),caseBackupName(data))} /></div>}
     <details className={card}>
       <summary className={summaryStyle}>{data.meta.number.trim() ? 'Datos de ' + data.meta.number : 'Datos del expediente'}</summary>
       <div className="mt-3 grid gap-3 md:grid-cols-2">
@@ -381,7 +369,10 @@ export function Expediente() {
       </div>}
       {active === 'oficio' && <div className="space-y-3">
         <p className={subtle}>El Word sale en tamaño carta con el membrete institucional. Incluye solo los apartados seleccionados que tienen contenido, renumerados y con sus enlaces.</p>
-        <OfficePreview data={data} />
+        <OfficePreview data={data} previewRef={preview} />
+        <div className="pointer-events-none fixed bottom-4 right-4 z-20 flex justify-end sm:bottom-6 sm:right-6">
+          <button type="button" className={primaryBtn + ' pointer-events-auto shadow-md'} onClick={showOffice}><FileText size={16} aria-hidden="true" /> Actualizar y ver oficio</button>
+        </div>
         <div className="rounded-lg border border-[#d8e4c4] bg-[#f3f7e9] p-3">
           <p className="text-sm font-semibold text-[#40592e]">{frame?.label || 'Marco jurídico: falta la fecha de presentación'}</p>
           <p className={subtle}>Régimen general según la fecha de presentación, no la de prioridad. Los acuerdos y otras disposiciones se revisan por separado. Se bloquean las versiones incompatibles, no se presume qué artículo aplica.</p>

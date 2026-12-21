@@ -4,21 +4,19 @@ import { changeClaimPublication, type ClaimDoc, type Comparison, type RunMessage
 import { normalizePublication, publicationLink, quotaFromResponse, requestOpsClaims, type OpsQuotaReading, type RetrievedClaims } from './semantic/opsLookup'
 import type { SearchConcept, SearchField } from '../utils/strategy'
 
-const STORE = 'comparador-documentos-semanticos-v2'
-const LEGACY_STORE = 'comparador-documentos-semanticos-v1'
-const APPLICATION = 'comparador-solicitud-claims-v1'
+import { readDraft, writeDraft } from '../lib/expediente/workspace'
+
+const APPLICATION = 'application-claims'
 const newDoc = (): ClaimDoc => ({ id: crypto.randomUUID(), number: '', claims: '' })
 type Notice = { kind: 'info' | 'success' | 'warning' | 'error'; text: string }
 type Progress = { text: string; done?: number; total?: number }
 
-function loadDocs(): ClaimDoc[] {
-  for (const key of [STORE, LEGACY_STORE]) {
-    try {
-      const value: unknown = JSON.parse(localStorage.getItem(key) || 'null')
-      if (Array.isArray(value)) return value.filter((d): d is ClaimDoc =>
-        !!d && typeof d.id === 'string' && typeof d.claims === 'string' && typeof d.number === 'string')
-    } catch { /* older valid data may still be available */ }
-  }
+function loadDocs(caseId: string): ClaimDoc[] {
+  try {
+    const value: unknown = JSON.parse(readDraft(localStorage,caseId,'comparison') || 'null')
+    if (Array.isArray(value)) return value.filter((d): d is ClaimDoc =>
+      !!d && typeof d.id === 'string' && typeof d.claims === 'string' && typeof d.number === 'string')
+  } catch { /* invalid or inaccessible draft */ }
   return []
 }
 
@@ -310,9 +308,9 @@ function OpsQuotaMeter({ current, lastKnown }: { current?: OpsQuotaReading; last
   </div>
 }
 
-export function SemanticCompare({ concepts = [], exact = false }: { concepts?: SearchConcept[]; exact?: boolean }) {
-  const [application, setApplication] = useState(() => { try { return localStorage.getItem(APPLICATION) || '' } catch { return '' } })
-  const [docs, setDocs] = useState<ClaimDoc[]>(loadDocs)
+export function SemanticCompare({ caseId, concepts = [], exact = false }: { caseId: string; concepts?: SearchConcept[]; exact?: boolean }) {
+  const [application, setApplication] = useState(() => { try { return readDraft(localStorage,caseId,'claims') || '' } catch { return '' } })
+  const [docs, setDocs] = useState<ClaimDoc[]>(() => loadDocs(caseId))
   const [apiKey, setApiKey] = useState('')
   const [quotaStatus, setQuotaStatus] = useState<{ current?: OpsQuotaReading; lastKnown?: OpsQuotaReading }>({})
   function receiveQuota(reading: OpsQuotaReading) {
@@ -332,8 +330,12 @@ export function SemanticCompare({ concepts = [], exact = false }: { concepts?: S
   const runId = useRef(0)
   const activeRun = useRef<number | undefined>(undefined)
 
-  useEffect(() => { try { localStorage.setItem(STORE, JSON.stringify(docs)) } catch { /* storage may be unavailable */ } }, [docs])
-  useEffect(() => { try { localStorage.setItem(APPLICATION, application) } catch { /* storage may be unavailable */ } }, [application])
+  useEffect(() => {
+    try {
+      writeDraft(localStorage,caseId,'comparison',JSON.stringify(docs))
+      writeDraft(localStorage,caseId,'claims',application)
+    } catch { queueMicrotask(() => setGeneral({kind:'error',text:'El navegador no pudo guardar esta comparación. Conserva una copia de los textos antes de salir.'})) }
+  }, [caseId, docs, application])
   useEffect(() => {
     const activeRequests = requests.current
     const generations = fileGeneration.current

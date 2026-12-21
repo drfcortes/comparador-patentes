@@ -252,6 +252,25 @@ export const OFFICE_DEPARTMENT = [
   'COORDINACIÓN DEPARTAMENTAL DE EXAMEN ÁREA DISEÑOS',
   'INDUSTRIALES Y MODELOS DE UTILIDAD',
 ]
+export const OFFICE_FONT = 'Noto Sans'
+export type OfficeRun = { text: string; bold?: boolean }
+export function emphasizeOfficeText(text: string, values: string[]): OfficeRun[] {
+  const needles = [...new Set(values.map(value => value.trim()).filter(Boolean))].sort((a,b) => b.length-a.length)
+  if (!needles.length) return [{text}]
+  const runs: OfficeRun[] = []
+  let at = 0
+  while (at < text.length) {
+    let best = text.length, hit = ''
+    for (const value of needles) {
+      const index = text.indexOf(value,at)
+      if (index !== -1 && index < best) { best = index; hit = value }
+    }
+    if (best > at) runs.push({text:text.slice(at,best)})
+    if (hit) runs.push({text:hit,bold:true})
+    at = best + hit.length
+  }
+  return runs
+}
 export const OFFICE_EXAMINED = 'El examen fue realizado con base en los siguientes documentos de la solicitud:'
 export const officeParagraphs = (text: string) => text.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
 export function officeHeader(data: Case) {
@@ -270,7 +289,7 @@ export function officeHeader(data: Case) {
   const ref = meta.number.trim() || meta.title.trim() || filing ? (meta.number.trim() ? 'Su solicitud No. ' + meta.number.trim() : 'Su solicitud') +
     (kind ? ' de ' + kind : '') + (meta.title.trim() ? ', denominada «' + meta.title.trim() + '»' : '') +
     (filing ? ', presentada el ' + filing : '') + '.' : ''
-  return { kind, issued, ref, writtenRef, recipient: officeParagraphs(meta.applicant), introduction: intro.filter(text => !/^ref\s*:/i.test(text)), examined: examinedOfficeLines(data), present: !officeParagraphs(meta.applicant).some(t => /^presente\.?$/i.test(t)) }
+  return { kind, issued, ref, writtenRef, refEmphasis: ['REF:', meta.number, meta.title, filing], recipient: officeParagraphs(meta.applicant), introduction: intro.filter(text => !/^ref\s*:/i.test(text)), examined: examinedOfficeLines(data), present: !officeParagraphs(meta.applicant).some(t => /^presente\.?$/i.test(t)) }
 }
 export const CHAPTER_LEADS: Record<ChapterId, string> = {
   denominacion: 'Respecto de la denominación de la invención, se formula el siguiente requerimiento.',
