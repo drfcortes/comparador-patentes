@@ -268,7 +268,9 @@ function StrategyDiscovery({ concepts, exact, application, apiKey, docs, add, as
         const match=result.evidence.reduce<Comparison['evidence'][number]|undefined>((best,e)=>!best||e.score>best.score?e:best,undefined)
         const link=publicationLink(result.number)
         return <li className="space-y-1 py-2" key={result.id}>
-          <div className="flex flex-wrap items-center gap-2"><strong className="text-sm">{result.number}</strong><span className="pc-pill">{(result.score*100).toFixed(0)} % similitud</span>{candidate?.date&&<span className="pc-muted">{candidate.date}</span>}
+          <div className="flex flex-wrap items-center gap-2"><strong className="text-sm">{result.number}</strong><span className="pc-pill">{(result.score*100).toFixed(0)} % similitud</span>{candidate?.date ? <span className="pc-muted">{candidate.date}</span> : <span className="pc-muted">
+            {r.before ? 'Fecha no informada · anterioridad no verificada' : 'Fecha de publicación no informada'}
+          </span>}
             {link&&<a className="pc-link" href={link} target="_blank" rel="noopener noreferrer">Espacenet <ArrowUpRight size={14} aria-hidden="true"/></a>}
             {row&&<button className="pc-button" type="button" disabled={selected.has(result.id)} onClick={()=>add(row)}>{selected.has(result.id)?'Ya está en documentos D':'Agregar como D'}</button>}
           </div>

@@ -2,7 +2,7 @@ import { inflateRawSync } from 'node:zlib'
 import { expect, it } from 'vitest'
 import { read, utils } from 'xlsx'
 import { makeInforme, makeOficio, makeWorkbook } from '../src/lib/expediente/exports'
-import { blankCase, blankDoc, blankFinding, exportProblem, importComparison, importStrategy, noveltyAoa, renderedOffice, restoreCase, safeLink, searchAoa } from '../src/lib/expediente/model'
+import { appendCaseDocument, changeCaseDocumentNumber, removeCaseDocument, blankCase, blankDoc, blankFinding, exportProblem, importComparison, importStrategy, noveltyAoa, renderedOffice, restoreCase, safeLink, searchAoa } from '../src/lib/expediente/model'
 
 function fixture() {
   const data = blankCase()
@@ -96,4 +96,58 @@ it('does not silently import a document with parked claims, or cite a newly impo
   ])
   expect(c.docs).toHaveLength(1)
   expect(c.docs[0]).toMatchObject({number:'WO2345678A1',cited:false})
+})
+
+it('renumera automáticamente las citas que conservan sustento en oficio, informe y tabla', async()=>{
+  let c=fixture()
+  c.docs[1].number='WO1234567A1'
+  c.docs[1].cited=true
+  c.docs[1].url='https://example.org/dos'
+  c.chapters.descripcion.findings[0].problem='El documento D2 describe el conjunto original.'
+  c.novelty[0].feature='Característica descrita en D2'
+  c.novelty[0].statuses['d-two']='Sí'
+  c.report.closing='Ver D2.'
+  c=removeCaseDocument(c,'d-one')
+  expect(restoreCase(c)).toEqual(c)
+  expect(noveltyAoa(c)).toEqual([['Características técnicas','D1: WO1234567A1 · Catálogo técnico'],['Característica descrita en D1','Sí']])
+  expect(c.report.closing).toBe('Ver D1.')
+  expect(exportProblem(c,'oficio')).toBe('')
+  const xml=readZipEntry(Buffer.from(await (await makeOficio(c)).arrayBuffer()),'word/document.xml')
+  expect(xml).toContain('El documento D1 describe el conjunto original.')
+  expect(xml).toContain('D1: ')
+  expect(xml).not.toContain('D2: ')
+  const pdf=Buffer.from(await (await makeInforme(c)).arrayBuffer())
+  expect(pdf.toString('latin1')).toContain('https://example.org/dos')
+  c=appendCaseDocument(c,{...blankDoc('nueva'),number:'WO1234567A2'})
+  c=removeCaseDocument(c,'d-two')
+  expect(c.docs[0].number).toBe('WO1234567A2')
+  expect(c.report.closing).toBe('Ver ⟦Sustento retirado: D1⟧.')
+  expect(exportProblem(c,'oficio')).toContain('D1 retirado en Requisito 1.1')
+  expect(exportProblem(c,'informe')).toContain('D1 retirado en Observaciones')
+  expect(exportProblem(c,'novedad')).toContain('D1 retirado en Característica 1')
+})
+
+it('distingue un cambio de formato de reemplazar el sustento de D1',()=>{
+ let c=fixture()
+ c.chapters.descripcion.findings[0].problem='D1 (EP 1234567 A1) describe el conjunto. Ver vitamina D1.'
+ c.report.closing='Comparar D1–D2.'
+ const format=changeCaseDocumentNumber(c,'d-one','ep 1234567-a1')
+ expect(format.docs[0].parts).toBe('Figura 2')
+ expect(format.chapters.descripcion.findings[0].problem).toBe(c.chapters.descripcion.findings[0].problem)
+ c=changeCaseDocumentNumber(format,'d-one','EP7654321B1')
+ expect(c.docs[0]).toMatchObject({number:'EP7654321B1',title:'',date:'',parts:'',claims:'',category:'',classification:'',comment:'',cited:false})
+ expect(c.docs[0].url).toContain('NR=7654321B1')
+ expect(c.novelty[0].statuses).toEqual({'d-two':'No'})
+ expect(c.chapters.descripcion.findings[0].problem).not.toContain('EP 1234567 A1')
+ expect(c.chapters.descripcion.findings[0].problem).toContain('vitamina D1')
+ expect(c.report.closing).toBe('Comparar ⟦Sustento retirado: D1⟧, D2.')
+ expect(exportProblem(c,'oficio')).toMatch(/D1 retirado/)
+})
+it('detecta referencias huérfanas en borradores anteriores y solo en apartados que se exportan',()=>{
+  const c=fixture()
+  c.chapters.descripcion.findings[0].problem='El documento D7 y la vitamina D3.'
+  expect(exportProblem(c,'oficio')).toMatch(/D7/)
+  expect(exportProblem(c,'oficio')).not.toMatch(/D3/)
+  c.chapters.descripcion.enabled=false
+  expect(exportProblem(c,'oficio')).toBe('')
 })

@@ -71,6 +71,105 @@ export function safeLink(text: string) {
   try { const url = new URL(text.trim()); return url.protocol === 'https:' && !url.username && !url.password ? url.href : '' } catch { return '' }
 }
 export const dLabel = (i: number) => 'D' + (i + 1)
+const referencePattern = /⟦[^⟧]*⟧|(?<![\p{L}\p{N}_])D[1-9]\d{0,5}(?![\p{L}\p{N}_])/giu
+const isNonCitation = (text: string, index: number) => /\bvitamina\s*$/iu.test(text.slice(Math.max(0,index-12),index))
+const removedReference = (label: string) => '⟦Sustento retirado: ' + label + '⟧'
+
+function updateReferenceText(text: string, translate: ReadonlyMap<string,string>) {
+  const ranges = /⟦[^⟧]*⟧|(?<![\p{L}\p{N}_])D([1-9]\d{0,5})\s*(?:[-–—]|a)\s*D([1-9]\d{0,5})(?![\p{L}\p{N}_])/giu
+  const expanded=text.replace(ranges,(token: string, a: string|undefined, b: string|undefined,index: number)=>{
+    if(!a||!b||isNonCitation(text,index)) return token
+    const from=Number(a),to=Number(b)
+    if(to<from||to-from>400) return token
+    const labels=Array.from({length:to-from+1},(_,i)=>'D'+(from+i))
+    return labels.some(label=>translate.has(label)) ? labels.join(', ') : token
+  })
+  return expanded.replace(referencePattern, (token: string, index: number) =>
+    !isNonCitation(expanded,index) ? translate.get(token.toUpperCase()) ?? token : token)
+}
+function markOldPublication(text: string, number: string, marker: string) {
+  const publication=norm(number)
+  if(!/^[A-Z]{2}\d{3,16}[A-Z]\d{0,2}$/.test(publication)) return text
+  const explicit = new RegExp('⟦[^⟧]*⟧|(?<![\\p{L}\\p{N}_])'+Array.from(publication).join('[.\\t -]*')+'(?![\\p{L}\\p{N}_])','giu')
+  return text.replace(explicit,token=>token.startsWith('⟦')?token:marker)
+}
+function updateReferenceProse(data: Case, rewrite: (text: string) => string): Case {
+  const chapters = Object.fromEntries(CHAPTERS.map(([id]) => {
+    const ch=data.chapters[id]
+    return [id,{...ch,findings:ch.findings.map(f=>({...f,where:rewrite(f.where),problem:rewrite(f.problem),request:rewrite(f.request)}))}]
+  })) as Case['chapters']
+  return { ...data, chapters,
+    meta:{...data.meta, subject:rewrite(data.meta.subject), intro:rewrite(data.meta.intro), sign:rewrite(data.meta.sign)},
+    report:{...data.report,scope:rewrite(data.report.scope),closing:rewrite(data.report.closing)},
+    docs:data.docs.map(d=>({...d,parts:rewrite(d.parts),claims:rewrite(d.claims),comment:rewrite(d.comment)})),
+    novelty:data.novelty.map(n=>({...n,feature:rewrite(n.feature)})),
+  }
+}
+export function appendCaseDocument(data: Case, doc = blankDoc()): Case {
+  return data.docs.some(existing => existing.id === doc.id) ? data : {...data,docs:[...data.docs,doc]}
+}
+export function removeCaseDocument(data: Case, id: string): Case {
+  const pos=data.docs.findIndex(doc=>doc.id===id)
+  if(pos<0) return data
+  const replacement = new Map<string,string>([[dLabel(pos),removedReference(dLabel(pos))]])
+  for(let i=pos+1;i<data.docs.length;i++) replacement.set(dLabel(i),dLabel(i-1))
+  const cleared=withoutReferenceEvidence(data,id,text=>markOldPublication(updateReferenceText(text,replacement),data.docs[pos].number,removedReference(dLabel(pos))))
+  return {...cleared,docs:cleared.docs.filter(doc=>doc.id!==id)}
+}
+function withoutReferenceEvidence(data: Case, id: string, rewrite: (text: string) => string): Case {
+  const updated=updateReferenceProse(data,rewrite)
+  return {...updated,novelty:updated.novelty.map(row=>({...row,statuses:Object.fromEntries(Object.entries(row.statuses).filter(([key])=>key!==id))}))}
+}
+export function publicationReferenceLink(number: string) {
+  const m=norm(number).match(/^([A-Z]{2})([0-9]{3,16})([A-Z][0-9]{0,2})$/)
+  if(!m) return ''
+  return 'https://worldwide.espacenet.com/publicationDetails/biblio?' + new URLSearchParams({CC:m[1],NR:m[2]+m[3],KC:m[3],FT:'D'})
+}
+export function changeCaseDocumentNumber(data: Case, id: string, number: string): Case {
+  const pos=data.docs.findIndex(doc=>doc.id===id)
+  if(pos<0) return data
+  const old=data.docs[pos]
+  const value=number.trim()
+  if(old.number.trim()===value) return data
+  if(!old.number.trim()||norm(value)===norm(old.number)) return {...data,docs:data.docs.map(doc=>doc.id===id?{...doc,number:value}:doc)}
+  const label=dLabel(pos)
+  const removed=removedReference(label)
+  const replacement=new Map([[label,removed]])
+  const updated=withoutReferenceEvidence(data,id,text=>markOldPublication(updateReferenceText(text,replacement),old.number,removed))
+  return {...updated,docs:updated.docs.map(doc=>doc.id===id?{...blankDoc(id),number:value,url:publicationReferenceLink(value),cited:false}:doc)}
+}
+
+function missingReferences(data: Case, kind: 'oficio' | 'informe' | 'novedad') {
+  const live = new Set(data.docs.flatMap((d,i) => docLabel(d) ? [dLabel(i)] : []))
+  const fields: [string, string][] = []
+  if (kind === 'oficio') {
+    fields.push(['Asunto', data.meta.subject], ['Introducción', data.meta.intro], ['Firma', data.meta.sign])
+    for (const ch of renderedOffice(data)) {
+      ch.findings.forEach((f,i) => fields.push(
+        ['Requisito '+ch.number+'.'+(i+1)+' · ubicación',f.where],
+        ['Requisito '+ch.number+'.'+(i+1)+' · observación',f.problem],
+        ['Requisito '+ch.number+'.'+(i+1)+' · requerimiento',f.request],
+      ))
+      ch.docs.forEach(d => fields.push(['Secciones citadas de '+d.label,d.parts]))
+    }
+  } else if (kind === 'informe') {
+    fields.push(['Alcance',data.report.scope],['Observaciones',data.report.closing])
+    data.docs.forEach((d,i)=>{ if(d.cited&&docLabel(d)) fields.push(
+      ['Secciones citadas de '+dLabel(i),d.parts],['Reivindicaciones relacionadas de '+dLabel(i),d.claims],
+      ['Comentario de '+dLabel(i),d.comment],
+    ) })
+  } else data.novelty.forEach((row,i)=>fields.push(['Característica '+(i+1),row.feature]))
+  const issues = new Set<string>()
+  for (const [where, text] of fields) {
+    for (const m of text.matchAll(referencePattern)) {
+      const label=m[0]
+      if (label.startsWith('⟦Sustento retirado:')) issues.add(label.slice('⟦Sustento retirado: '.length,-1) + ' retirado en ' + where)
+      else if (!label.startsWith('⟦') && !live.has(label.toUpperCase()) && !isNonCitation(text,m.index)) issues.add(label.toUpperCase() + ' en ' + where)
+    }
+  }
+  return [...issues]
+}
+
 export const docLabel = (d: DocumentD) => [d.number.trim(), d.title.trim()].filter(Boolean).join(' · ')
 export const terms = (row: StrategyRow) => row.terms.split(/\n/).map(term => term.trim()).filter(Boolean)
 export const findingHasText = (f: Finding) => Boolean(f.where.trim() || f.problem.trim() || f.request.trim())
@@ -107,6 +206,11 @@ export function exportProblem(data: Case, kind: ExportKind): string {
       if (incomplete) return 'Completa ubicación, problema, requerimiento y fundamentos seleccionados en «' + title + '».'
     }
   }
+  if (kind === 'oficio' || kind === 'informe' || kind === 'novedad') {
+    const issues = missingReferences(data, kind)
+    if (issues.length) return 'Revisa las citas sin documento identificado: ' + issues.slice(0, 4).join('; ') +
+      (issues.length > 4 ? ' y ' + (issues.length - 4) + ' más.' : '.') + ' Ajusta el texto o verifica la referencia antes de descargar.'
+  }
   if (kind === 'oficio' || kind === 'informe') {
     const invalid = data.docs.findIndex(d => d.cited && d.url.trim() && !safeLink(d.url))
     if (invalid !== -1 && (kind === 'informe' || data.chapters.estado.enabled)) return dLabel(invalid) + ' necesita un enlace HTTPS válido.'
@@ -115,13 +219,13 @@ export function exportProblem(data: Case, kind: ExportKind): string {
 }
 function norm(x: string) { return x.trim().toUpperCase().replace(/[\s.-]/g, '') }
 export function importComparison(data: Case, raw: unknown): Case {
-  const docs = [...data.docs]
+  let next = data
   for (const item of asArray(raw)) {
     const record = asObject(item), number = str(record.number).trim(), title = str(record.title).trim(), id = str(record.id).trim()
-    if ((record.parked && !str(record.claims).trim()) || !id || (!number && !title) || docs.some(d => d.id === id || (norm(number) && norm(d.number) === norm(number)))) continue
-    docs.push({ ...blankDoc(id), number, title, cited: false })
+    if ((record.parked && !str(record.claims).trim()) || !id || (!number && !title) || next.docs.some(d => d.id === id || (norm(number) && norm(d.number) === norm(number)))) continue
+    next = appendCaseDocument(next, { ...blankDoc(id), number, title, cited: false })
   }
-  return { ...data, docs }
+  return next
 }
 export function importStrategy(data: Case, raw: unknown): Case {
   const rows = [...data.strategy]

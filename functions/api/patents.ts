@@ -192,8 +192,11 @@ export function parseOpsSearch(xml: string) {
     if (inDoc && stack.length === inDoc) {
       const n = (values.country.trim() + values['doc-number'].trim() + values.kind.trim()).toUpperCase()
       if (published.test(n)) {
-        const date = values.date.trim()
-        rows.set(n, { publication_number: n, date: /^\d{8}$/.test(date) ? date.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3') : '' })
+        const raw = values.date.trim()
+        const date = /^\d{8}$/.test(raw) ? raw.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3') : ''
+        const parsed = date ? Date.parse(date) : NaN
+        const valid = date >= '1800-01-01' && Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0,10) === date
+        rows.set(n, { publication_number: n, date: valid ? date : '' })
       }
       inDoc = 0
     }
@@ -220,7 +223,7 @@ async function searchOps(input: { groups?: unknown; before?: unknown; start?: un
   try { page = parseOpsSearch(response.body) } catch { throw new ServiceError('No se pudo leer la lista de publicaciones que devolvió OPS.') }
   const last = page.rangeEnd != null && page.rangeEnd >= start && page.rangeEnd <= end ? page.rangeEnd : end
   return {
-    query, start, total: page.total, candidates: page.candidates.slice(0, searchPageSize),
+    query, start, total: page.total, candidates: page.candidates.filter(row => !input.before || !row.date || row.date < String(input.before)).slice(0, searchPageSize),
     next: last < Math.min(page.total, 2000) ? last + 1 : null,
   }
 }

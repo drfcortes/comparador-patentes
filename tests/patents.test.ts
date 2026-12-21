@@ -109,3 +109,17 @@ it('forwards account quota for an OPS page and denial, but not from an unauthori
   expect(limit.headers.get('X-OPS-Weekly-Used-Bytes')).toBeNull()
   expect(fetch).toHaveBeenCalledTimes(3)
 })
+
+it('does not parse unknown or impossible publication dates as known dates',()=>{
+  const page=opsPage.replaceAll('20000510','00000000')
+  expect(parseOpsSearch(page).candidates[0].date).toBe('')
+  expect(parseOpsSearch(opsPage.replaceAll('20000510','20260231')).candidates[0].date).toBe('')
+  expect(parseOpsSearch(opsPage).candidates[0].date).toBe('2000-05-10')
+})
+
+it('keeps unknown publication dates flagged as such and excludes known dates outside the cutoff',async()=>{
+  const f=vi.fn().mockResolvedValueOnce(Response.json({access_token:'fixture',expires_in:300})).mockResolvedValueOnce(new Response(opsPage))
+  vi.stubGlobal('fetch',f)
+  const r=await onRequestPost({request:searchReq({before:'2000-05-10'}),env:{...env,EPO_OPS_KEY:'cutoff-test'}})
+  expect((await r.json()).candidates).toEqual([{publication_number:'WO0123456A2',date:''}])
+})

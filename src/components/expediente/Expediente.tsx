@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type ChangeEvent, type ReactNode } from 'react'
 import { Archive, ArrowDownToLine, BookOpen, ClipboardCheck, ExternalLink, FileSpreadsheet, FileText, Import, Plus, Trash2 } from 'lucide-react'
 import {
-  blankCase, blankDoc, blankFinding, blankNovelty, blankStrategy, CASE_KEY, CHAPTERS, dLabel, docLabel, exportProblem,
+  appendCaseDocument, blankCase, blankFinding, blankNovelty, blankStrategy, CASE_KEY, CHAPTERS, dLabel, docLabel, removeCaseDocument, changeCaseDocumentNumber, publicationReferenceLink, exportProblem,
   importComparison, importStrategy, newId, renderedOffice, restoreCase, safeLink, SOURCES, STATUS, terms,
   type Case, type Chapter, type ChapterId, type Citation, type DocumentD, type ExportKind, type Finding,
   type InstrumentId, type NoveltyStatus, type StrategyRow,
@@ -32,6 +32,14 @@ function Field({ label, value, onChange, lines, type = 'text', placeholder, maxL
     <span>{label}</span>{lines ? <textarea {...props} rows={lines} /> : <input {...props} type={type} />}
   </label>
 }
+function DocumentNumberField({ number, onCommit }: { number: string; onCommit: (value: string) => void }) {
+  const [draft, setDraft] = useState(number)
+  return <label className="block min-w-0 space-y-1 text-xs font-medium text-slate-700">
+    <span>Número o identificador</span>
+    <input className={fieldStyle} value={draft} onChange={e=>setDraft(e.currentTarget.value)}
+      onBlur={e=>onCommit(e.currentTarget.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();e.currentTarget.blur()}}} />
+  </label>
+}
 function Add({ label, onClick, icon }: { label: string; onClick: () => void; icon?: ReactNode }) {
   return <button className={lightBtn} type="button" onClick={onClick}>{icon || <Plus size={14} aria-hidden="true" />}{label}</button>
 }
@@ -44,12 +52,6 @@ function loadStorage(key: string): unknown {
 const updateById = <T extends { id: string }>(rows: T[], id: string, patch: Partial<T>): T[] => rows.map(row => row.id === id ? { ...row, ...patch } : row)
 const deleteById = <T extends { id: string }>(rows: T[], id: string): T[] => rows.filter(row => row.id !== id)
 const ordered = (c: Case, chapter: ChapterId) => renderedOffice(c).find(item => item.id === chapter)
-function linkFor(number: string) {
-  const normal = number.trim().replace(/[.\s-]/g, '').toUpperCase()
-  const m = normal.match(/^([A-Z]{2})([0-9]{3,16})([A-Z][0-9]{0,2})$/)
-  if (!m) return ''
-  return 'https://worldwide.espacenet.com/publicationDetails/biblio?' + new URLSearchParams({ CC: m[1], NR: m[2] + m[3], KC: m[3], FT: 'D' }).toString()
-}
 function citationLabel(citation: Citation) {
   return (citation.article.trim() || 'Artículo pendiente') + ' · ' + SOURCES.find(s => s.id === citation.instrument)!.name
 }
@@ -78,9 +80,8 @@ export function Expediente() {
   }
   function editCitation(id: string, patch: Partial<Citation>) { setData(previous => ({ ...previous, citations: updateById(previous.citations, id, patch) })) }
   function removeDoc(id: string) {
-    if (!window.confirm('¿Quitar este documento del expediente? Se quitará de las salidas y se actualizarán los números D siguientes. No se modifica Comparación.')) return
-    setData(previous => ({ ...previous, docs: deleteById(previous.docs, id),
-      novelty: previous.novelty.map(row => ({ ...row, statuses: Object.fromEntries(Object.entries(row.statuses).filter(([key]) => key !== id)) })) }))
+    if (!window.confirm('¿Quitar este documento del expediente? Las demás citas se ajustan solas. Las menciones al documento retirado quedarán señaladas para revisar. No se modifica Comparación.')) return
+    setData(previous => removeCaseDocument(previous, id))
   }
   async function importBackup(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0]
@@ -166,19 +167,24 @@ export function Expediente() {
       <summary className={summaryStyle}>Documentos D compartidos <span className="ml-1 text-xs font-normal text-slate-600">({data.docs.length})</span></summary>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Add label="Importar desde Comparación" onClick={bringFromComparison} icon={<Import size={14} aria-hidden="true" />} />
-        <Add label="Añadir documento D" onClick={() => setData(previous => ({ ...previous, docs: [...previous.docs, blankDoc()] }))} />
+        <Add label="Añadir documento D" onClick={() => setData(previous => appendCaseDocument(previous))} />
       </div>
       {!data.docs.length && <p className={subtle + ' mt-3'}>Puedes añadir publicaciones o literatura no patente.</p>}
       <div className="mt-3 space-y-3">{data.docs.map((doc, i) => <details className="rounded-xl border border-slate-200 bg-slate-50 p-3" key={doc.id}>
         <summary className={summaryStyle + ' break-words'}>{dLabel(i)} {docLabel(doc) ? '· ' + docLabel(doc) : '· Sin identificar'}</summary>
         <div className="mt-3 grid gap-3 md:grid-cols-2">
-          <Field label="Número o identificador" value={doc.number} onChange={v => editDoc(doc.id, { number: v })} />
+          <DocumentNumberField key={doc.number} number={doc.number} onCommit={v=>{
+            if(doc.number.trim()===v.trim()) return
+            const changed=doc.number.trim() && doc.number.trim().toUpperCase().replace(/[.\s-]+/g,'')!==v.trim().toUpperCase().replace(/[.\s-]+/g,'')
+            setData(previous=>changeCaseDocumentNumber(previous,doc.id,v))
+            if(changed) status('Se retiró el sustento anterior de '+dLabel(i)+'. Revisa las menciones señaladas y registra los datos del nuevo documento.')
+          }} />
           <Field label="Título del documento" value={doc.title} onChange={v => editDoc(doc.id, { title: v })} />
           <Field label="Fecha documentada" type="date" value={doc.date} onChange={v => editDoc(doc.id, { date: v })} />
           <Field label="Tipo de fecha" value={doc.dateLabel} onChange={v => editDoc(doc.id, { dateLabel: v })} placeholder="Publicación, carga, consulta…" />
           <Field label="Enlace directo a la fuente" type="url" value={doc.url} onChange={v => editDoc(doc.id, { url: v })} placeholder="https://" />
           <div className="flex flex-wrap items-end gap-2">
-            {!doc.url.trim() && linkFor(doc.number) && <Add label="Usar enlace de Espacenet" icon={<ExternalLink size={13} aria-hidden="true" />} onClick={() => editDoc(doc.id, { url: linkFor(doc.number) })} />}
+            {!doc.url.trim() && publicationReferenceLink(doc.number) && <Add label="Usar enlace de Espacenet" icon={<ExternalLink size={13} aria-hidden="true" />} onClick={() => editDoc(doc.id, { url: publicationReferenceLink(doc.number) })} />}
             {safeLink(doc.url) && <a className={lightBtn} href={safeLink(doc.url)} target="_blank" rel="noreferrer">Abrir fuente <ExternalLink size={13} aria-hidden="true" /></a>}
           </div>
           <Field label="Secciones citadas" value={doc.parts} onChange={v => editDoc(doc.id, { parts: v })} placeholder="Páginas, párrafos, figuras o reivindicaciones" />
