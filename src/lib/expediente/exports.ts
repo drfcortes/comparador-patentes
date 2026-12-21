@@ -1,4 +1,5 @@
-import { dLabel, docLabel, exportProblem, formatDate, noveltyAoa, renderedOffice, safeLink, searchAoa, SOURCES, type Case, type ExportKind } from './model'
+import { BASE_INTRO, OFFICE_DEPARTMENT, OFFICE_EXAMINED, citedItems, correctionText, officeHeader, officeParagraphs, dLabel, docLabel, exportProblem, formatDate, noveltyAoa, renderedOffice, safeLink, searchAoa, SOURCES, type Case, type ExportKind } from './model'
+import { oficioMembrete, oficioPie } from './oficioMembrete'
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -28,38 +29,22 @@ export async function makeWorkbook(data: Case, kind: 'estrategia' | 'novedad'): 
   xlsx.utils.book_append_sheet(book, sheet, labels[kind])
   return new Blob([xlsx.write(book, { type: 'array', bookType: 'xlsx', compression: true })], { type: XLSX })
 }
-function splitParagraphs(text: string) { return text.split(/\r?\n/).map(s => s.trim()).filter(Boolean) }
 export const formatCitation = (number: string, instrument: string) => (/^art[ií]culos?\b/i.test(number.trim()) ? '' : 'artículo ') + number.trim() + (/^Ley\s/i.test(instrument) ? ' de la ' : ' del ') + instrument
 export const docDate = (date: string, label: string) => date.trim() ? (label.trim() || 'Fecha') + ': ' + formatDate(date) : ''
 export const docReference = (d: Case['docs'][number]) => [docLabel(d), docDate(d.date, d.dateLabel), d.parts.trim()].filter(Boolean).join('\n')
 export async function makeOficio(data: Case): Promise<Blob> {
-  const [{ Document, Packer, Paragraph, TextRun, ExternalHyperlink, AlignmentType, HeadingLevel, Header, Footer, ImageRun, PageNumber }, { oficioMembrete, oficioPie }] = await Promise.all([
-    import('docx'), import('./oficioMembrete'),
-  ])
+  const { Document, Packer, Paragraph, TextRun, ExternalHyperlink, AlignmentType, HeadingLevel, Header, Footer, ImageRun, PageNumber } = await import('docx')
   const plain = (text: string) => new Paragraph({ text, alignment: AlignmentType.JUSTIFIED, spacing: { after: 180 } })
   const heading = (text: string) => new Paragraph({ text, heading: HeadingLevel.HEADING_1, keepNext: true, spacing: { before: 180, after: 100 } })
   const brass = (text: string, size: number, lineBreak = 0) => new TextRun({ text, font: 'Arial', size, bold: true, break: lineBreak })
   const { meta } = data
-  const kind = /^(?:MX[/_ -]*)?U[/_ -]*[0-9]/i.test(meta.number.trim()) ? 'Registro de Modelo de Utilidad'
-    : /^(?:MX[/_ -]*)?A[/_ -]*[0-9]/i.test(meta.number.trim()) ? 'Patente' : ''
-  const longDate = (value: string) => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return ''
-    const date = new Date(value + 'T00:00:00Z')
-    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) return ''
-    return new Intl.DateTimeFormat('es-MX', { dateStyle: 'long', timeZone: 'UTC' }).format(date)
-  }
+  const { kind, issued, ref, writtenRef, recipient, introduction, examined, present } = officeHeader(data)
   const band = (data: string, width: number, height: number, alt: string) => new Paragraph({
     alignment: AlignmentType.CENTER, spacing: { before: 0, after: 0 },
     children: [new ImageRun({ type: 'jpg', data: Uint8Array.from(atob(data), c => c.charCodeAt(0)), transformation: { width, height }, altText: { title: alt, description: alt, name: alt } })],
   })
-  const items = [new Paragraph({ children: [
-    brass('DIRECCIÓN DIVISIONAL DE PATENTES', 20),
-    brass('SUBDIRECCIÓN DIVISIONAL DE EXAMEN DE FONDO DE', 16, 1),
-    brass('PATENTES ÁREAS MECÁNICA, ELÉCTRICA Y DE', 16, 1),
-    brass('REGISTROS DE DISEÑOS INDUSTRIALES Y MODELOS DE UTILIDAD', 16, 1),
-    brass('COORDINACIÓN DEPARTAMENTAL DE EXAMEN ÁREA DISEÑOS', 14, 1),
-    brass('INDUSTRIALES Y MODELOS DE UTILIDAD', 14, 1),
-  ], alignment: AlignmentType.RIGHT, keepNext: true, spacing: { after: 200, line: 220 } })]
+  const items = [new Paragraph({ children: OFFICE_DEPARTMENT.map((text,i) => brass(text, i === 0 ? 20 : i >= 4 ? 14 : 16, i ? 1 : 0)),
+    alignment: AlignmentType.RIGHT, keepNext: true, spacing: { after: 200, line: 220 } })]
   if (meta.number.trim()) items.push(new Paragraph({
     children: [new TextRun(kind ? 'Expediente de ' + kind + ' ' : 'Expediente '), new TextRun({ text: meta.number.trim(), bold: true, font: 'Arial' })],
     spacing: { after: 130 }, keepNext: true,
@@ -68,25 +53,30 @@ export async function makeOficio(data: Case): Promise<Blob> {
     children: [new TextRun({ text: 'Asunto: ', bold: true }), new TextRun({ text: meta.subject.trim(), underline: {} })],
     spacing: { after: 165 }, keepNext: true,
   }))
-  const issued = longDate(meta.issued.trim())
   if (issued) items.push(new Paragraph({ text: 'Ciudad de México, a ' + issued + '.', alignment: AlignmentType.RIGHT, spacing: { after: 220 }, keepNext: true }))
-  const recipient = splitParagraphs(meta.applicant)
   if (recipient.length) {
     for (const text of recipient) items.push(new Paragraph({ children: [new TextRun({ text, bold: true, font: 'Arial' })], keepNext: true, spacing: { after: 35 } }))
-    if (!recipient.some(t => /^presente\.?$/i.test(t))) items.push(new Paragraph({ text: 'PRESENTE.', spacing: { after: 175 } }))
+    if (present) items.push(new Paragraph({ text: 'PRESENTE.', spacing: { after: 175 } }))
   }
-  const intro = splitParagraphs(meta.intro)
-  const filing = longDate(meta.date.trim())
-  const ref = (meta.number.trim() ? 'Su solicitud No. ' + meta.number.trim() : 'Su solicitud') +
-    (kind ? ' de ' + kind : '') + (meta.title.trim() ? ', denominada «' + meta.title.trim() + '»' : '') +
-    (filing ? ', presentada el ' + filing : '') + '.'
-  if ((meta.number.trim() || meta.title.trim() || filing) && !intro.some(text => /^ref\s*:/i.test(text))) {
+  if (ref && !writtenRef.length) {
     items.push(new Paragraph({ children: [new TextRun({ text: 'REF: ', bold: true }), new TextRun(ref)], alignment: AlignmentType.JUSTIFIED, spacing: { after: 180 } }))
   }
-  items.push(...intro.map(plain))
-  const examined = splitParagraphs(meta.examined || '')
+  items.push(...writtenRef.map(plain))
+  const chapters = renderedOffice(data)
+  const legal = (citations: ReturnType<typeof citedItems>, begin: string) => new Paragraph({
+    children: [...citations.flatMap((c, i) => {
+      const source = SOURCES.find(s => s.id === c.instrument)!
+      return [new TextRun({ text: i ? '; ' : begin }), new ExternalHyperlink({ link: safeLink(c.url || '') || source.url,
+        children: [new TextRun({ text: formatCitation(c.article, source.name), style: 'Hyperlink' })] })]
+    }), new TextRun('.')], alignment: AlignmentType.JUSTIFIED, spacing: { after: 145 },
+  })
+  if (introduction.length) items.push(...introduction.map(plain))
+  else if (chapters.length) items.push(plain(BASE_INTRO))
+  const introLegal = citedItems(data, data.introCitations || [])
+  if (introLegal.length) items.push(legal(introLegal, 'El examen de fondo se realiza con fundamento en el '))
+
   if (examined.length) {
-    items.push(new Paragraph({ text: 'El examen fue realizado con base en los siguientes documentos de la solicitud:', keepNext: true, spacing: { after: 120 } }))
+    items.push(new Paragraph({ text: OFFICE_EXAMINED, keepNext: true, spacing: { after: 120 } }))
     for (const value of examined) {
       const separator = value.indexOf(':')
       items.push(new Paragraph({
@@ -95,8 +85,9 @@ export async function makeOficio(data: Case): Promise<Blob> {
       }))
     }
   }
-  for (const chapter of renderedOffice(data)) {
+  for (const chapter of chapters) {
     items.push(heading(chapter.number + '. ' + chapter.title.toLocaleUpperCase('es-MX')))
+    for (const paragraph of officeParagraphs(chapter.lead)) items.push(new Paragraph({ text: paragraph, keepNext: true, spacing: { after: 155 } }))
     for (const document of chapter.docs) {
       const value = [docLabel(document), docDate(document.date, document.dateLabel)].filter(Boolean).join('. ')
       const href = safeLink(document.url)
@@ -108,18 +99,12 @@ export async function makeOficio(data: Case): Promise<Blob> {
     }
     for (const [index, finding] of chapter.findings.entries()) {
       items.push(new Paragraph({ children: [new TextRun({ text: chapter.number + '.' + (index + 1) + '. ', bold: true }), new TextRun(finding.where.trim())], keepNext: true, spacing: { before: 125, after: 100 } }))
-      items.push(...splitParagraphs(finding.problem).map(plain))
-      items.push(...splitParagraphs(finding.request).map(plain))
-      if (finding.citationItems.length) {
-        const citations = finding.citationItems.flatMap((c, i) => {
-          const source = SOURCES.find(s => s.id === c.instrument)!
-          return [new TextRun({ text: i === 0 ? 'Fundamento: ' : '; ' }), new ExternalHyperlink({ link: safeLink(c.url || '') || source.url, children: [new TextRun({ text: formatCitation(c.article, source.name), style: 'Hyperlink' })] })]
-        })
-        items.push(new Paragraph({ children: [...citations, new TextRun('.')], alignment: AlignmentType.JUSTIFIED, spacing: { after: 145 } }))
-      }
+      items.push(...officeParagraphs(finding.problem).map(plain))
+      items.push(...officeParagraphs(correctionText(finding.request)).map(plain))
+      if (finding.citationItems.length) items.push(legal(finding.citationItems, 'Lo anterior, con fundamento en el '))
     }
   }
-  if (meta.sign.trim()) items.push(...splitParagraphs(meta.sign).map(text => new Paragraph({ text, alignment: AlignmentType.CENTER, spacing: { before: 100, after: 100 } })))
+  if (meta.sign.trim()) items.push(...officeParagraphs(meta.sign).map(text => new Paragraph({ text, alignment: AlignmentType.CENTER, spacing: { before: 100, after: 100 } })))
   const report = new Document({
     title: ['Proyecto de oficio', meta.number.trim()].filter(Boolean).join(' · '),
     styles: { default: { document: { run: { font: 'Times New Roman', size: 20, color: '000000', language: { value: 'es-MX' } } }, heading1: { run: { font: 'Times New Roman', size: 20, bold: true, color: '000000' } } } },

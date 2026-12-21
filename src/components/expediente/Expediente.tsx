@@ -1,12 +1,13 @@
 import { useEffect, useId, useState, type ChangeEvent, type ReactNode } from 'react'
 import { Archive, ArrowDownToLine, BookOpen, ClipboardCheck, ExternalLink, FileSpreadsheet, FileText, Import, Plus, Trash2 } from 'lucide-react'
 import {
-  appendCaseDocument, blankCase, blankFinding, blankNovelty, blankStrategy, CASE_KEY, CHAPTERS, dLabel, docLabel, removeCaseDocument, changeCaseDocumentNumber, publicationReferenceLink, exportProblem,
+  BASE_INTRO, CHAPTER_LEADS, CORRECTION_START, OFFICE_DEPARTMENT, OFFICE_EXAMINED, chapterPresets, citedItems, correctionText, officeHeader, officeParagraphs, instrumentAllowed, regimeAt, setOfficeCitation, appendCaseDocument, blankCase, blankFinding, blankNovelty, blankStrategy, CASE_KEY, CHAPTERS, dLabel, docLabel, removeCaseDocument, changeCaseDocumentNumber, publicationReferenceLink, exportProblem,
   importComparison, importStrategy, newId, renderedOffice, restoreCase, safeLink, SOURCES, STATUS, terms,
   type Case, type Chapter, type ChapterId, type Citation, type DocumentD, type ExportKind, type Finding,
   type InstrumentId, type NoveltyStatus, type StrategyRow,
 } from '../../lib/expediente/model'
-import { caseBackupName, exportCase, saveBlob } from '../../lib/expediente/exports'
+import { caseBackupName, exportCase, saveBlob, docDate, formatCitation } from '../../lib/expediente/exports'
+import { oficioMembrete, oficioPie } from '../../lib/expediente/oficioMembrete'
 
 const fieldStyle = 'min-w-0 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-500 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20'
 const lightBtn = 'inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:cursor-not-allowed disabled:opacity-50'
@@ -55,8 +56,93 @@ const ordered = (c: Case, chapter: ChapterId) => renderedOffice(c).find(item => 
 function citationLabel(citation: Citation) {
   return (citation.article.trim() || 'Artículo pendiente') + ' · ' + SOURCES.find(s => s.id === citation.instrument)!.name
 }
+const legalGroup = (id: InstrumentId) => id === 'lfppi' || id === 'lfppi-prev2026' || id === 'lpi' ? 'Ley'
+  : id === 'rlfppi' || id === 'rlpi' ? 'Reglamento' : id.startsWith('acuerdo') ? 'Acuerdo' : 'Otras disposiciones'
+function CitationPicker({ data, section, selected, onToggle }: {
+  data: Case; section: ChapterId | 'intro'; selected: string[]; onToggle: (citation: Citation, checked: boolean) => void
+}) {
+  const suggested = chapterPresets(section, data.meta.date)
+  const extras = [...new Map(CHAPTERS.flatMap(([key]) => chapterPresets(key, data.meta.date)).map(c => [c.id, c] as const)).values()]
+    .filter(c => !suggested.some(s => s.id === c.id) && !selected.includes(c.id))
+  const ordered = [...suggested, ...data.citations.filter(c => !suggested.some(s => s.id === c.id) && (!c.id.startsWith('base:') || selected.includes(c.id)))]
+  return <details className="rounded-lg border border-[#d8e4c4] bg-[#f3f7e9] px-3 py-2">
+    <summary className={summaryStyle}>Fundamentos del apartado <span className="ml-1 rounded-full bg-[#e3edca] px-2 py-0.5 text-xs">{selected.length} elegidos</span></summary>
+    {!regimeAt(data.meta.date) && <p className={subtle + ' mt-2'}>Captura la fecha de presentación para habilitar los fundamentos.</p>}
+    {regimeAt(data.meta.date) && ordered.length === 0 && <p className={subtle + ' mt-2'}>Puedes añadir una cita desde «Otros fundamentos».</p>}
+    {['Ley','Reglamento','Acuerdo','Otras disposiciones'].map(group => {
+      const entries = ordered.filter(o => legalGroup(o.instrument) === group)
+      return entries.length > 0 && <fieldset key={group} className="mt-2 grid gap-2 sm:grid-cols-2">
+        <legend className="text-xs font-semibold text-[#40592e]">{group}</legend>
+        {entries.map(item => {
+          const source = SOURCES.find(s => s.id === item.instrument)!
+          const allowed = instrumentAllowed(item.instrument, data.meta.date)
+          const checked = selected.includes(item.id)
+          const disabled = !allowed && !checked
+          return <div key={item.id} className={`flex items-start justify-between gap-2 rounded-md border p-2 ${checked ? 'border-[#9ab66b] bg-white' : 'border-transparent'} ${disabled ? 'opacity-55' : ''}`}>
+            <label className={choice + ' text-xs'}><input type="checkbox" className="mt-0.5 accent-[#40592e]" checked={checked} disabled={disabled}
+              onChange={event => onToggle(item, event.currentTarget.checked)} /><span><strong>{item.article || 'Artículo pendiente'}</strong>{' · '}{'topic' in item ? String(item.topic) : source.name}
+              {!allowed && <span className="block text-amber-900">{checked ? 'Fuera del marco por fecha. Desmárcalo.' : 'No disponible para esta fecha'}</span>}</span></label>
+            <a className="shrink-0 text-[#40592e]" aria-label={'Consultar ' + citationLabel(item)} href={safeLink(item.url || '') || source.url} target="_blank" rel="noreferrer"><ExternalLink size={14} /></a>
+          </div>
+        })}
+      </fieldset>
+    })}
+    {extras.length > 0 && <label className="mt-2 block text-xs text-slate-700">Otro artículo del catálogo
+      <select className={fieldStyle} value="" onChange={event => {
+        const citation = extras.find(c => c.id === event.currentTarget.value)
+        if (citation) onToggle(citation, true)
+      }}>
+        <option value="">Seleccionar otro artículo…</option>
+        {extras.map(c => <option key={c.id} value={c.id}>{legalGroup(c.instrument)} · {c.article} · {c.topic}</option>)}
+      </select>
+    </label>}
+  </details>
+}
+function OfficePreview({ data }: { data: Case }) {
+  const { kind, issued, ref, writtenRef, recipient, introduction, examined, present } = officeHeader(data)
+  const chapters = renderedOffice(data)
+  const issues = exportProblem(data, 'oficio')
+  const text = (rows: string[]) => rows.map((row, index) => <p key={index} className="my-2 whitespace-pre-wrap break-words">{row}</p>)
+  const legal = (citations: Citation[], prefix: string) => citations.length > 0 && <p className="my-2">{prefix}{citations.map((c,i) => {
+    const source = SOURCES.find(s => s.id === c.instrument)!
+    return <span key={c.id}>{i ? '; ' : ''}<a className="underline" href={safeLink(c.url || '') || source.url} target="_blank" rel="noreferrer">{formatCitation(c.article,source.name)}</a></span>
+  })}.</p>
+  return <details className="rounded-xl border border-[#bdcf9e] bg-[#f5f8ed] p-3">
+    <summary className={summaryStyle}>Ver oficio completo</summary>
+    <p className={subtle + ' mt-2'}>El texto se actualiza al editar. Los saltos de página se aplican al descargar en Word.</p>
+    {issues && <p className="mt-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-900" role="status">{issues}</p>}
+    <article aria-label="Vista previa del oficio" className="mx-auto mt-3 max-w-3xl rounded border border-slate-200 bg-white p-4 font-serif text-sm leading-relaxed text-slate-950 sm:p-8">
+      <img src={'data:image/jpeg;base64,' + oficioMembrete} alt="Logotipos institucionales de Economía e IMPI" className="w-full" />
+      <div className="my-3 text-right font-sans text-xs font-semibold">{OFFICE_DEPARTMENT.map(line => <div key={line}>{line}</div>)}</div>
+      {data.meta.number.trim() && <p>Expediente{kind ? ' de ' + kind : ''} <b>{data.meta.number.trim()}</b></p>}
+      {data.meta.subject.trim() && <p><b>Asunto:</b> <u>{data.meta.subject.trim()}</u></p>}
+      {issued && <p className="my-2 text-right">Ciudad de México, a {issued}.</p>}
+      {recipient.length > 0 && <div className="my-2">{recipient.map((line,i) => <b className="block" key={i}>{line}</b>)}{present && <p>PRESENTE.</p>}</div>}
+      {writtenRef.length ? text(writtenRef) : ref && <p className="my-2"><b>REF:</b> {ref}</p>}
+      {text(introduction.length ? introduction : chapters.length ? [BASE_INTRO] : [])}
+      {legal(citedItems(data,data.introCitations || []),'El examen de fondo se realiza con fundamento en el ')}
+      {examined.length > 0 && <><p className="mt-2">{OFFICE_EXAMINED}</p>{text(examined)}</>}
+      {chapters.map(chapter => <section className="my-3" key={chapter.id}>
+        <h4 className="font-bold">{chapter.number}. {chapter.title.toLocaleUpperCase('es-MX')}</h4>
+        {text(officeParagraphs(chapter.lead))}
+        {chapter.docs.map(d => <div className="my-2" key={d.id}><b>{d.label}: </b>{safeLink(d.url)
+          ? <a className="underline" href={safeLink(d.url)} target="_blank" rel="noreferrer">{[docLabel(d),docDate(d.date,d.dateLabel)].filter(Boolean).join('. ')}</a>
+          : [docLabel(d),docDate(d.date,d.dateLabel)].filter(Boolean).join('. ')}{text(officeParagraphs(d.parts))}</div>)}
+        {chapter.findings.map((f,i) => <div className="my-2" key={f.id}>
+          <p><b>{chapter.number}.{i+1}.</b> {f.where.trim()}</p>
+          {text(officeParagraphs(f.problem))}
+          {text(officeParagraphs(correctionText(f.request)))}
+          {legal(f.citationItems,'Lo anterior, con fundamento en el ')}
+        </div>)}
+      </section>)}
+      <div className="text-center">{text(officeParagraphs(data.meta.sign))}</div>
+      <img src={'data:image/jpeg;base64,' + oficioPie} alt="Pie institucional IMPI" className="mt-4 w-full" />
+    </article>
+  </details>
+}
 export function Expediente() {
   const [data, setData] = useState<Case>(() => restoreCase(loadStorage(CASE_KEY)) || blankCase())
+  const frame = regimeAt(data.meta.date)
   const [active, setActive] = useState<ExportKind>('estrategia')
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
@@ -243,6 +329,12 @@ export function Expediente() {
       </div>}
       {active === 'oficio' && <div className="space-y-3">
         <p className={subtle}>El Word sale en tamaño carta con el membrete institucional. Incluye solo los apartados seleccionados que tienen contenido, renumerados y con sus enlaces.</p>
+        <OfficePreview data={data} />
+        <div className="rounded-lg border border-[#d8e4c4] bg-[#f3f7e9] p-3">
+          <p className="text-sm font-semibold text-[#40592e]">{frame?.label || 'Marco jurídico: falta la fecha de presentación'}</p>
+          <p className={subtle}>Régimen general según la fecha de presentación, no la de prioridad. Los acuerdos y otras disposiciones se revisan por separado. Se bloquean las versiones incompatibles, no se presume qué artículo aplica.</p>
+          <p className={subtle}><a href="https://www.diputados.gob.mx/LeyesBiblio/pdf/LFPPI.pdf#page=108" target="_blank" rel="noreferrer" className="underline">Transitorios de la Ley</a>{' · '}<a href="https://sidof.segob.gob.mx/notas/docFuente/5786237" target="_blank" rel="noreferrer" className="underline">Transitorios del Reglamento</a></p>
+        </div>
         <details className="rounded-lg border border-slate-200 p-3">
           <summary className={summaryStyle}>Encabezado, introducción y firma</summary>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -250,20 +342,21 @@ export function Expediente() {
             <Field label="Fecha del oficio" type="date" value={data.meta.issued} onChange={v => patchMeta('issued', v)} />
             <Field label="Destinatario" value={data.meta.applicant} onChange={v => patchMeta('applicant', v)} lines={2} />
             <Field label="Firma o cierre" value={data.meta.sign} onChange={v => patchMeta('sign', v)} lines={2} />
-            <div className="sm:col-span-2"><Field label="Introducción y fundamento del examen" value={data.meta.intro} onChange={v => patchMeta('intro', v)} lines={3} /></div>
+            <div className="sm:col-span-2"><Field label="Introducción (editable)" placeholder="Escribe aquí si deseas sustituir el texto base." value={data.meta.intro || BASE_INTRO} onChange={v => patchMeta('intro', v)} lines={3} /></div>
             <div className="sm:col-span-2"><Field label="Documentos examinados (uno por renglón)" value={data.meta.examined || ''} onChange={v => patchMeta('examined', v)} placeholder="Descripción: páginas 1 a 4, como originalmente fueron presentadas." lines={4} /></div>
+            <div className="sm:col-span-2"><CitationPicker data={data} section="intro" selected={data.introCitations || []} onToggle={(citation, checked) => setData(previous => setOfficeCitation(previous, 'intro', citation, checked))} /></div>
           </div>
         </details>
         <details className="rounded-lg border border-slate-200 p-3">
-          <summary className={summaryStyle}>Fundamentos jurídicos <span className="ml-2 text-xs font-normal text-slate-600">({data.citations.length})</span></summary>
-          <p className={subtle + ' my-2'}>Consulta la versión y sus transitorios. Elige manualmente cuáles aplican a cada requerimiento; no se insertan por similitud ni por fecha.</p>
-          <Add label="Añadir fundamento" onClick={() => setData(previous => ({ ...previous, citations: [...previous.citations, { id: newId(), instrument: 'lfppi', article: '', version: '' }] }))} />
-          <div className="mt-2 space-y-2">{data.citations.map(c => {
+          <summary className={summaryStyle}>Otros fundamentos <span className="ml-2 text-xs font-normal text-slate-600">({data.citations.filter(c => !c.id.startsWith('base:')).length})</span></summary>
+          <p className={subtle + ' my-2'}>Si necesitas un artículo que no aparece en el apartado, captúralo aquí. Sólo se exporta si lo eliges en un requerimiento o en la introducción.</p>
+          {frame && <Add label="Capturar otro fundamento" onClick={() => setData(previous => ({ ...previous, citations: [...previous.citations, { id: newId(), instrument: frame.law, article: '', version: '' }] }))} />}
+          <div className="mt-2 space-y-2">{data.citations.filter(c => !c.id.startsWith('base:')).map(c => {
             const source = SOURCES.find(s => s.id === c.instrument)!
             return <div key={c.id} className="space-y-3 rounded-lg bg-slate-50 p-3">
               <label className="block space-y-1 text-xs font-medium text-slate-700">Instrumento
                 <select className={fieldStyle} value={c.instrument} onChange={event => editCitation(c.id, { instrument: event.currentTarget.value as InstrumentId, article: '', version: '', url: '' })}>
-                  {SOURCES.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
+                  {SOURCES.map(s => <option key={s.id} value={s.id} disabled={!instrumentAllowed(s.id, data.meta.date)}>{s.name}{s.id === 'lfppi-prev2026' ? ' (antes de abril de 2026)' : s.id === 'lfppi' ? ' (reforma de 2026)' : ''}</option>)}</select>
               </label>
               <div className="grid gap-2 sm:grid-cols-2">
                 <Field label="Artículo, fracción o numeral" value={c.article} onChange={v => editCitation(c.id, { article: v })} placeholder="P. ej., 94, fracción IV" />
@@ -274,7 +367,7 @@ export function Expediente() {
                 <a className={lightBtn} href={source.url} target="_blank" rel="noreferrer">Fuente oficial <ExternalLink size={12} aria-hidden="true" /></a>
                 {'updateUrl' in source && <a className={lightBtn} href={source.updateUrl} target="_blank" rel="noreferrer">Reforma posterior <ExternalLink size={12} aria-hidden="true" /></a>}
                 <span className={subtle}>{source.version}</span>
-                <Remove label="Quitar fundamento" onClick={() => setData(previous => ({ ...previous, citations: deleteById(previous.citations, c.id),
+                <Remove label="Quitar fundamento" onClick={() => setData(previous => ({ ...previous, citations: deleteById(previous.citations, c.id), introCitations: (previous.introCitations || []).filter(id => id !== c.id),
                   chapters: Object.fromEntries(CHAPTERS.map(([key]) => [key, { ...previous.chapters[key], findings: previous.chapters[key].findings.map(f => ({ ...f, citations: f.citations.filter(id => id !== c.id) })) }])) as Case['chapters'],
                 }))} />
               </div>
@@ -285,18 +378,25 @@ export function Expediente() {
           const chapter = data.chapters[id]; const visible = ordered(data, id)
           return <div className="rounded-lg border border-slate-200 p-3" key={id}>
             <label className={choice + ' font-semibold'}><input type="checkbox" checked={chapter.enabled} onChange={event => {
-              const enabled = event.currentTarget.checked; patchChapter(id, previous => ({ ...previous, enabled }))
+              const enabled = event.currentTarget.checked; patchChapter(id, previous => ({ ...previous, enabled, findings: enabled && id !== 'estado' && !previous.findings.length ? [blankFinding()] : previous.findings }))
             }} className="mt-0.5 accent-teal-800" />{visible ? visible.number + '. ' : ''}{title}</label>
             {chapter.enabled && <div className="mt-3 space-y-2">
-              {id === 'estado' && <p className={subtle}>Se incluyen los documentos D marcados para cita; no se incorpora una conclusión automática.</p>}
+              <details className="rounded-lg border border-slate-200 p-2">
+                <summary className={summaryStyle}>Texto base del apartado</summary>
+                <div className="mt-2 space-y-2">
+                  <Field label="Entrada del apartado" lines={2} value={chapter.lead ?? (id === 'estado' && !visible?.docs.length ? '' : CHAPTER_LEADS[id])}
+                    onChange={v => patchChapter(id, previous => ({ ...previous, lead: v }))} />
+                  {chapter.lead !== undefined && <Add label="Restaurar texto base" onClick={() => patchChapter(id, previous => ({ ...previous, lead: undefined }))} />}
+                </div>
+              </details>
               {chapter.findings.map((finding, i) => <div key={finding.id} className="space-y-2 rounded-lg bg-slate-50 p-3">
                 <div className="flex items-center justify-between gap-2"><strong className="text-xs text-slate-800">Requerimiento {i + 1}</strong><Remove label="Quitar requerimiento" onClick={() => patchChapter(id, previous => ({ ...previous, findings: deleteById(previous.findings, finding.id) }))} /></div>
                 <Field label="Ubicación en la solicitud" placeholder="Página y líneas, figura o reivindicación" value={finding.where} onChange={v => editFinding(id, finding.id, { where: v })} />
                 <Field label="Qué problema observas" value={finding.problem} onChange={v => editFinding(id, finding.id, { problem: v })} lines={2} />
-                <Field label="Qué debe corregir la persona solicitante" placeholder="Por lo anterior, deberá…" value={finding.request} onChange={v => editFinding(id, finding.id, { request: v })} lines={2} />
-                {data.citations.length > 0 && <fieldset className="space-y-2"><legend className={subtle + ' font-semibold'}>Fundamentos aplicables</legend>
-                  {data.citations.map(c => <label key={c.id} className={choice + ' text-xs'}><input type="checkbox" checked={finding.citations.includes(c.id)} className="accent-teal-800" onChange={event => editFinding(id, finding.id, { citations: event.currentTarget.checked ? [...finding.citations, c.id] : finding.citations.filter(key => key !== c.id) })} />{citationLabel(c)}</label>)}
-                </fieldset>}
+                <Field label="Corrección que solicitas" placeholder="Precisar…, eliminar…, reponer…" value={finding.request} onChange={v => editFinding(id, finding.id, { request: v })} lines={2} />
+                <p className={subtle}>El Word completa el inicio: «{CORRECTION_START}…».</p>
+                <CitationPicker data={data} section={id} selected={finding.citations} onToggle={(citation, checked) =>
+                  setData(previous => setOfficeCitation(previous, { chapter: id, findingId: finding.id }, citation, checked))} />
               </div>)}
               <Add label="Añadir requerimiento" onClick={() => patchChapter(id, previous => ({ ...previous, findings: [...previous.findings, blankFinding()] }))} />
             </div>}
