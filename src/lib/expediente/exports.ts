@@ -77,10 +77,9 @@ export async function makeOficio(data: Case): Promise<Blob> {
 
   if (examined.length) {
     items.push(new Paragraph({ text: OFFICE_EXAMINED, keepNext: true, spacing: { after: 120 } }))
-    for (const value of examined) {
-      const separator = value.indexOf(':')
+    for (const { name, detail } of examined) {
       items.push(new Paragraph({
-        children: separator > 0 ? [new TextRun({ text: value.slice(0, separator + 1), bold: true }), new TextRun(value.slice(separator + 1))] : [new TextRun(value)],
+        children: [...(name ? [new TextRun({ text: name, bold: true })] : []), new TextRun(detail)],
         indent: { left: 240 }, alignment: AlignmentType.JUSTIFIED, spacing: { after: 95 },
       }))
     }

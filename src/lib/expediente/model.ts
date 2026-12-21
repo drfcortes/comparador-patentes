@@ -53,7 +53,7 @@ type ExaminedId = typeof EXAMINED_DOCUMENTS[number]['id']
 export type ExaminedDoc = { present: boolean; examined: boolean; location: string; original: boolean; note: string }
 export type ExaminedDocs = Partial<Record<ExaminedId, ExaminedDoc>>
 export const emptyExaminedDoc = (): ExaminedDoc => ({ present: false, examined: false, location: '', original: false, note: '' })
-export function examinedOfficeLines(data: Case) {
+export function examinedOfficeRows(data: Case): { name: string; detail: string }[] {
   const lines = EXAMINED_DOCUMENTS.flatMap(spec => {
     const item = data.examinedDocs?.[spec.id]
     if (!item?.present || !item.examined) return []
@@ -63,9 +63,15 @@ export function examinedOfficeLines(data: Case) {
       : /^\d+\s*(?:a|[-–])\s*\d+$/i.test(raw) ? 'páginas ' + cleaned : raw
     const details = [location, item.original ? spec.original : '', item.note.trim()]
       .map(value => value.replace(/[.,;\s]+$/, '')).filter(Boolean)
-    return [spec.title + (details.length ? ': ' + details.join(', ') : '') + '.']
+    return [{ name: spec.title, detail: (details.length ? ': ' + details.join(', ') : '') + '.' }]
   })
-  return [...lines, ...officeParagraphs(data.meta.examined || '')]
+  return [...lines, ...officeParagraphs(data.meta.examined || '').map(line => {
+    const separator = line.indexOf(':')
+    return separator > 0 ? { name: line.slice(0, separator), detail: line.slice(separator) } : { name: '', detail: line }
+  })]
+}
+export function examinedOfficeLines(data: Case) {
+  return examinedOfficeRows(data).map(({ name, detail }) => name + detail)
 }
 export const DEFAULT_CASE_YEAR = '2026'
 export const DEFAULT_CASE_NUMBER = 'MX/' + DEFAULT_CASE_YEAR + '/000123'
@@ -289,7 +295,7 @@ export function officeHeader(data: Case) {
   const ref = meta.number.trim() || meta.title.trim() || filing ? (meta.number.trim() ? 'Su solicitud No. ' + meta.number.trim() : 'Su solicitud') +
     (kind ? ' de ' + kind : '') + (meta.title.trim() ? ', denominada «' + meta.title.trim() + '»' : '') +
     (filing ? ', presentada el ' + filing : '') + '.' : ''
-  return { kind, issued, ref, writtenRef, refEmphasis: ['REF:', meta.number, meta.title, filing], recipient: officeParagraphs(meta.applicant), introduction: intro.filter(text => !/^ref\s*:/i.test(text)), examined: examinedOfficeLines(data), present: !officeParagraphs(meta.applicant).some(t => /^presente\.?$/i.test(t)) }
+  return { kind, issued, ref, writtenRef, refEmphasis: ['REF:', meta.number, meta.title, filing], recipient: officeParagraphs(meta.applicant), introduction: intro.filter(text => !/^ref\s*:/i.test(text)), examined: examinedOfficeRows(data), present: !officeParagraphs(meta.applicant).some(t => /^presente\.?$/i.test(t)) }
 }
 export const CHAPTER_LEADS: Record<ChapterId, string> = {
   denominacion: 'Respecto de la denominación de la invención, se formula el siguiente requerimiento.',

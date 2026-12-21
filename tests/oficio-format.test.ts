@@ -33,7 +33,7 @@ it('emite el DOCX en carta, con membrete, tipografía y distribución del oficio
   expect(footer).toContain('PAGE')
   expect(refs).toContain(d.docs[0].url)
   let last = -1
-  for (const value of ['Expediente de Registro de Modelo de Utilidad', 'Asunto:', '21 de diciembre de 2026', 'Persona de prueba', 'PRESENTE.', 'REF:', '1 de diciembre de 2026', 'Introducción de prueba.', 'documentos de la solicitud:', 'Descripción:', '1. DEL CAPÍTULO DESCRIPTIVO', '2. DEL ESTADO DE LA TÉCNICA']) {
+  for (const value of ['Expediente de Registro de Modelo de Utilidad', 'Asunto:', '21 de diciembre de 2026', 'Persona de prueba', 'PRESENTE.', 'REF:', '1 de diciembre de 2026', 'Introducción de prueba.', 'documentos de la solicitud:', '>Descripción<', '1. DEL CAPÍTULO DESCRIPTIVO', '2. DEL ESTADO DE LA TÉCNICA']) {
     const pos = xml.indexOf(value, last + 1)
     expect(pos, value).toBeGreaterThan(last)
     last = pos
@@ -77,7 +77,8 @@ it('exporta sólo los documentos examinados y conserva las ubicaciones de expedi
   const { xml } = await inspect(reopened)
   expect(xml).toContain('páginas 1 a 4, como originalmente fue presentada.')
   expect(xml).toContain('núms. 1 a 3, páginas 5 a 6, versión del escrito de 15 de mayo.')
-  expect(xml).toContain('Documento de prioridad.')
+  expect(xml).toMatch(/<w:r><w:rPr><w:b\/><w:bCs\/><\/w:rPr><w:t[^>]*>Documento de prioridad<\/w:t><\/w:r><w:r><w:t[^>]*>\.<\/w:t>/)
+  expect(xml).toMatch(/<w:r><w:rPr><w:b\/><w:bCs\/><\/w:rPr><w:t[^>]*>Descripción<\/w:t><\/w:r><w:r><w:t[^>]*>: páginas 1 a 4, como originalmente fue presentada\.<\/w:t>/)
   expect(xml).toContain('Acuse previamente capturado.')
   expect(xml).not.toContain('Resumen')
   expect(xml).not.toContain('Figuras')

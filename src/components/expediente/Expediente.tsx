@@ -165,7 +165,7 @@ function OfficePreview({ data, previewRef }: { data: Case; previewRef: React.Ref
           run.bold ? <b key={index}>{run.text}</b> : <span key={index}>{run.text}</span>)}</p>)}
       {text(introduction.length ? introduction : chapters.length ? [BASE_INTRO] : [])}
       {legal(citedItems(data,data.introCitations || []),'El examen de fondo se realiza con fundamento en el ')}
-      {examined.length > 0 && <><p className="mt-2">{OFFICE_EXAMINED}</p>{text(examined)}</>}
+      {examined.length > 0 && <><p className="mt-2">{OFFICE_EXAMINED}</p>{examined.map(({ name, detail }, index) => <p key={index} className="my-2 whitespace-pre-wrap break-words">{name && <b>{name}</b>}{detail}</p>)}</>}
       {chapters.map(chapter => <section className="my-3" key={chapter.id}>
         <h4 className="font-bold">{chapter.number}. {chapter.title.toLocaleUpperCase('es-MX')}</h4>
         {text(officeParagraphs(chapter.lead))}
