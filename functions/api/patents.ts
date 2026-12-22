@@ -6,7 +6,7 @@ const published = /^[A-Z]{2}[0-9]{3,16}[A-Z][0-9]{0,2}$/
 const json = (data: unknown, status = 200, quota?: Record<string,string>) => Response.json(data, {
   status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...quota },
 })
-type ReportQuota = (headers: Headers) => void
+type ReportQuota = (headers: Headers, status: number, stage: 'token' | 'claims' | 'search') => void
 export function opsQuotaHeaders(headers: Headers, checkedAt = Date.now()) {
   const names = { used: 'X-OPS-Weekly-Used-Bytes', exhausted: 'X-OPS-Weekly-Exhausted', checked: 'X-OPS-Quota-Checked-At' }
   const raw = headers.get('X-RegisteredQuotaPerWeek-Used')?.trim()
@@ -14,8 +14,39 @@ export function opsQuotaHeaders(headers: Headers, checkedAt = Date.now()) {
   const exhausted = headers.get('X-Rejection-Reason')?.trim().toLowerCase() === 'registeredquotaperweek'
   return { [names.checked]: String(checkedAt), ...(numeric !== undefined ? { [names.used]: numeric } : {}), ...(exhausted ? { [names.exhausted]: '1' } : {}) }
 }
+// EPO v3.2 §2.3.3: service limits are per 60-second window. Only
+// publish whitelisted telemetry; never send upstream credentials or error bodies.
+export function opsControlHeaders(headers: Headers, status: number, stage: 'token'|'claims'|'search', now=Date.now()) {
+  const result: Record<string,string>={'X-OPS-Upstream-Status':String(status)}
+  const raw=headers.get('X-Throttling-Control')||''
+  const system=raw.match(/^(idle|busy|overloaded)\s*\(/i)?.[1]
+  if(system)result['X-OPS-Service-State']=system.toLowerCase()
+  for(const service of ['search','retrieval']){
+    const m=raw.match(new RegExp('(?:^|[ (,:])'+service+'=(green|yellow|red|black):(\\d{1,4})(?=[, )]|$)','i'))
+    if(m){result['X-OPS-'+service+'-Light']=m[1].toLowerCase();result['X-OPS-'+service+'-Limit']=String(Number(m[2]))}
+  }
+  const reason=(headers.get('X-Rejection-Reason')||'').trim().toLowerCase()
+  const reasons:Record<string,string>={registeredquotaperweek:'weekly-quota',individualquotaperhour:'hourly-quota',registeredpayingquotaperweek:'weekly-quota'}
+  if(Object.hasOwn(reasons,reason))result['X-OPS-Rejection']=reasons[reason]
+  const retry=headers.get('Retry-After')?.trim()
+  let delay=0
+  // OPS documents the millisecond form (e.g. 60000). Also accept
+  // short HTTP delta-seconds and HTTP date, erring toward longer waits.
+  if(retry&&/^\d+$/.test(retry)){const n=Number(retry);if(Number.isSafeInteger(n)&&n>0)delay=n>=1000?n:n*1000}
+  else if(retry){const date=Date.parse(retry);if(Number.isFinite(date))delay=Math.max(0,date-now)}
+  const kind=stage==='search'?'search':'retrieval'
+  if(result['X-OPS-'+kind+'-Light']==='black'||status===429)delay=Math.max(delay,60_000)
+  if(result['X-OPS-Rejection']==='hourly-quota')delay=Math.max(delay,3_600_000)
+  if(result['X-OPS-Rejection']==='weekly-quota'){
+    const d=new Date(now);const days=(8-d.getUTCDay())%7||7;const midnight=Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate()+days)
+    delay=Math.max(delay,midnight-now)
+  }
+  if(delay>0&&Number.isSafeInteger(Math.ceil(now+delay))) result['X-OPS-Retry-At']=String(Math.ceil(now+delay))
+  return result
+}
+type OpsFailureCode='quota'|'throttled'|'denied'|'invalid-query'|'resources'|'upstream'|'credentials'
 class ServiceError extends Error {
-  constructor(message: string, public status = 502) { super(message) }
+  constructor(message: string, public status = 502, public code?:OpsFailureCode) { super(message) }
 }
 async function readLimited(response: { body: ReadableStream<Uint8Array> | null }, cap: number) {
   const reader = response.body?.getReader()
@@ -108,8 +139,9 @@ async function fetchOps(path: string, init: RequestInit, limit: number, waitMs: 
     const response = await fetch(ops + path, { ...init, redirect: 'manual', signal: controller.signal })
     // Reject redirects without forwarding OPS credentials to another endpoint.
     if ([301, 302, 303, 307, 308].includes(response.status)) throw new ServiceError('La EPO devolvió una redirección no esperada.')
-    report?.(response.headers)
-    return { status: response.status, ok: response.ok, body: response.ok ? await readLimited(response, limit) : '' }
+    if(stage!=='token'||!response.ok)report?.(response.headers,response.status,stage)
+    const body=response.ok?await readLimited(response,limit):await readLimited(response,16_384).catch(()=>'')
+    return { status: response.status, ok: response.ok, body, headers:response.headers }
   } catch (error) {
     if (error instanceof ServiceError) throw error
     if (controller.signal.aborted) throw new ServiceError('La EPO tardó demasiado en responder.', 504)
@@ -117,28 +149,39 @@ async function fetchOps(path: string, init: RequestInit, limit: number, waitMs: 
   } finally { clearTimeout(timer) }
 }
 let activeToken: { secret: string; key: string; until: number; value: string } | undefined
-async function token(key: string, secret: string) {
+async function token(key: string, secret: string, report?:ReportQuota) {
   if (activeToken?.key === key && activeToken.secret === secret && activeToken.until > Date.now()) return activeToken.value
   const response = await fetchOps('/auth/accesstoken', {
     method: 'POST',
     headers: { Authorization: 'Basic ' + btoa(key + ':' + secret), 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
     body: 'grant_type=client_credentials',
-  }, 16_384, 12_000, 'token')
-  if (!response.ok) throw opsFailure(response.status)
+  }, 16_384, 12_000, 'token', report)
+  if (!response.ok) throw opsFailure(response,'token')
   let data: { access_token?: unknown; expires_in?: string | number }
   try { data = JSON.parse(response.body) as typeof data } catch { throw new ServiceError('La EPO devolvió una respuesta de acceso que no se pudo leer.') }
   if (typeof data?.access_token !== 'string' || !data.access_token) throw new ServiceError('La EPO no devolvió un acceso válido.')
   activeToken = { key, secret, value: data.access_token, until: Date.now() + Math.max(0, Number(data.expires_in ?? 0) - 60) * 1000 }
   return data.access_token
 }
-function opsFailure(status: number) {
-  if (status === 429 || status === 403) return new ServiceError('La EPO limitó o denegó el acceso. Puedes intentar más tarde.', 503)
-  if (status === 401 || status === 400) return new ServiceError('La EPO no aceptó la consulta o las credenciales.', 502)
-  return new ServiceError('No se pudo consultar la EPO en este momento.')
+function opsFailure(response: {status:number;body:string;headers:Headers},stage:'search'|'claims'|'token') {
+  const {status,body,headers}=response
+  const control=opsControlHeaders(headers,status,stage)
+  const code=control['X-OPS-Rejection']
+  if(code==='weekly-quota')return new ServiceError('OPS agotó la cuota semanal gratuita. La búsqueda está guardada.',503,'quota')
+  if(code==='hourly-quota')return new ServiceError('OPS alcanzó su cuota por hora. Espera a que se restablezca.',503,'quota')
+  if(status===403&&/CLIENT\.RobotDetected|developer account is blocked|blacklisting/i.test(body))return new ServiceError('La EPO rechazó el acceso. No se harán más consultas automáticas.',503,'denied')
+  if(status===429||status===403){
+    if(control['X-OPS-Retry-At']||/fair use policy/i.test(body))return new ServiceError('OPS está limitando temporalmente las consultas. La búsqueda puede reanudarse después de la pausa indicada.',503,'throttled')
+    return new ServiceError('OPS rechazó la consulta (HTTP '+status+'). No se recibió un plazo de reanudación; no se reintentará automáticamente.',503,'denied')
+  }
+  if(status===400||status===404&&/CLIENT\.InvalidReference|CLIENT\.WrongReferenceFormatting|CLIENT\.InvalidQuery|CLIENT\.CQL/i.test(body))return new ServiceError('OPS no aceptó esta expresión (HTTP 400). Revisa los términos o acota la consulta.',400,'invalid-query')
+  if(status===408||status===503&&/SERVER\.LimitedServerResources|smaller chunks/i.test(body))return new ServiceError('OPS no pudo procesar esta consulta con el rango solicitado (HTTP '+status+'). Acota la combinación.',503,'resources')
+  if(status===401)return new ServiceError('La EPO no aceptó las credenciales de la integración (HTTP 401).',502,'credentials')
+  return new ServiceError('OPS no completó la solicitud (HTTP '+status+').',502,'upstream')
 }
 const searchFields = new Set(['ti', 'ab', 'ta', 'cl', 'ipc', 'cpc'])
 const classification = new Set(['cl', 'ipc', 'cpc'])
-const searchPageSize = 12
+const searchPageSize = 6
 
 export function buildOpsSearch(groups: unknown, before: unknown) {
   if (!Array.isArray(groups) || !groups.length || groups.length > 16)
@@ -228,12 +271,12 @@ async function searchOps(input: { groups?: unknown; before?: unknown; start?: un
   if (typeof start !== 'number' || !Number.isInteger(start) || start < 1 || start > 2000)
     throw new ServiceError('Tanda de resultados inválida.', 400)
   const end = Math.min(2000, start + searchPageSize - 1)
-  const auth = await token(env.EPO_OPS_KEY, env.EPO_OPS_SECRET)
+  const auth = await token(env.EPO_OPS_KEY, env.EPO_OPS_SECRET,report)
   const response = await fetchOps('/rest-services/published-data/search/biblio?' + new URLSearchParams({ q: query, Range: start + '-' + end }), {
     headers: { Authorization: 'Bearer ' + auth, Accept: 'application/xml', 'X-OPS-Range': start + '-' + end },
   }, 1_500_000, 15_000, 'search', report)
-  if (response.status === 404) return { query, start, total: 0, candidates: [], next: null }
-  if (!response.ok) throw opsFailure(response.status)
+  if (response.status === 404 && !/CLIENT\.InvalidReference|CLIENT\.WrongReferenceFormatting|CLIENT\.InvalidQuery|CLIENT\.CQL/i.test(response.body)) return { query, start, total: 0, candidates: [], next: null }
+  if (!response.ok) throw opsFailure(response,'search')
   let page: ReturnType<typeof parseOpsSearch>
   try { page = parseOpsSearch(response.body) } catch { throw new ServiceError('No se pudo leer la lista de publicaciones que devolvió OPS.') }
   const last = page.rangeEnd != null && page.rangeEnd >= start && page.rangeEnd <= end ? page.rangeEnd : end
@@ -249,7 +292,7 @@ export async function onRequestPost({ request, env }: { request: Request; env: E
   if (request.headers.get('X-Patents-Key') !== env.PATENTS_API_KEY)
     return json({ error: 'Introduce la clave de acceso del comparador. No uses aquí las credenciales de la EPO.' }, 401)
   let quota: Record<string,string> | undefined
-  const report = (headers: Headers) => { quota = opsQuotaHeaders(headers) }
+  const report:ReportQuota = (headers,status,stage) => { quota = {...opsQuotaHeaders(headers),...opsControlHeaders(headers,status,stage)} }
   const respond = (data: unknown, status = 200) => json(data, status, quota)
   try {
     let input: { numbers?: unknown; mode?: unknown; groups?: unknown; before?: unknown; start?: unknown }
@@ -262,18 +305,18 @@ export async function onRequestPost({ request, env }: { request: Request; env: E
     const number = typeof raw === 'string' && raw.length <= 45 ? raw.toUpperCase().replace(/[.\s-]+/g, '') : ''
     if (!published.test(number)) return respond({ error: 'Escribe un número completo con su código de publicación, por ejemplo EP1000000A1.' }, 400)
     const path = number.replace(/^([A-Z]{2})(\d+)([A-Z]\d{0,2})$/, '$1.$2.$3')
-    const auth = await token(env.EPO_OPS_KEY, env.EPO_OPS_SECRET)
+    const auth = await token(env.EPO_OPS_KEY, env.EPO_OPS_SECRET,report)
     const response = await fetchOps('/rest-services/published-data/publication/docdb/' + path + '/claims', {
       headers: { Authorization: 'Bearer ' + auth, Accept: 'application/xml' },
     }, 2_000_000, 15_000, 'claims', report)
     if (response.status === 404) return respond({ results: [], manualFallback: true })
-    if (!response.ok) throw opsFailure(response.status)
+    if (!response.ok) throw opsFailure(response,'claims')
     let claims: string
     try { claims = parseOpsClaims(response.body, number) } catch {
       throw new ServiceError('La EPO respondió, pero el comparador no pudo leer el XML de las reivindicaciones.')
     }
     return respond({ results: claims ? [{ publication_number: number, title: '', claims }] : [], manualFallback: !claims })
   } catch (error) {
-    return respond({ error: error instanceof ServiceError && error.status !== 413 ? error.message : error instanceof ServiceError ? 'El texto excede el tamaño permitido.' : 'La consulta a la EPO no se completó. Puedes cargar las reivindicaciones manualmente.' }, error instanceof ServiceError ? error.status : 502)
+    return respond({ error: error instanceof ServiceError && error.status !== 413 ? error.message : error instanceof ServiceError ? 'El texto excede el tamaño permitido.' : 'La consulta a la EPO no se completó. Puedes cargar las reivindicaciones manualmente.', ...(error instanceof ServiceError&&error.code?{code:error.code}:{}) }, error instanceof ServiceError ? error.status : 502)
   }
 }

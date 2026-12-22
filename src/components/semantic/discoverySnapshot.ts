@@ -28,7 +28,7 @@ export function restoreDiscovery(raw:string|null):SearchRun|null {
     const plans=expected.plans.map((p,i)=>{
       const saved=v.plans[i]
       if(JSON.stringify(saved.groups)!==JSON.stringify(p.groups)||!(saved.start===null||Number.isInteger(saved.start)&&saved.start>=1&&saved.start<=2000)||!(saved.total===undefined||Number.isSafeInteger(saved.total)&&saved.total>=0))throw new Error('Consulta inválida')
-      return {...p,start:saved.start,total:saved.total,query:typeof saved.query==='string'?saved.query:undefined}
+      return {...p,start:saved.start,total:saved.total,query:typeof saved.query==='string'?saved.query:undefined,error:typeof saved.error==='string'?saved.error.slice(0,600):undefined,errorKind:saved.errorKind==='query'?'query' as const:saved.errorKind==='temporary'?'temporary' as const:undefined}
     })
     const candidates=new Map<string,Candidate>()
     for(const c of v.candidates){

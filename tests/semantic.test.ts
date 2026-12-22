@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { claimPassages, compareClaims, explicitMaterials, explicitQuantities } from '../src/components/semantic/comparison'
 import { publicationLink, requestOpsClaims } from '../src/components/semantic/opsLookup'
 
@@ -35,6 +35,9 @@ describe('semantic comparison', () => {
 })
 
 describe('EPO OPS lookup response', () => {
+  let now=Date.now()+180_000
+  beforeEach(()=>{now+=180_000;vi.useFakeTimers();vi.setSystemTime(now)})
+  afterEach(()=>vi.useRealTimers())
   const signal = new AbortController().signal
   it('only transmits the public reference and accepts the exact kind code', async () => {
     const fetchMock = vi.fn().mockResolvedValue(Response.json({results: [
@@ -53,6 +56,7 @@ describe('EPO OPS lookup response', () => {
       .mockResolvedValueOnce(Response.json({error:'Clave incorrecta.'},{status:401}))
     vi.stubGlobal('fetch', fetchMock)
     await expect(requestOpsClaims('EP1000000A1','test-only',signal)).resolves.toMatchObject({kind:'empty'})
+    vi.setSystemTime(now+180_000)
     await expect(requestOpsClaims('EP1000000A1','test-only',signal)).rejects.toThrow('Clave incorrecta.')
     expect(publicationLink('EP1000000A1')).toContain('CC=EP&NR=1000000A1')
     expect(publicationLink('javascript:alert(1)')).toBeUndefined()

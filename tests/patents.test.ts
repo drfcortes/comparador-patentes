@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { buildOpsSearch, onRequestPost, parseOpsClaims, parseOpsSearch } from '../functions/api/patents'
+import { buildOpsSearch, onRequestPost, parseOpsClaims, parseOpsSearch, opsControlHeaders } from '../functions/api/patents'
 
 const xml = `<ops:world-patent-data xmlns:ops="http://ops.epo.org" xmlns:ftxt="http://www.epo.org/fulltext">
 <ftxt:fulltext-document><bibliographic-data><publication-reference>
@@ -86,11 +86,11 @@ it('runs only the table query, not private claim text; the UI can request the ne
   expect(fetch).toHaveBeenCalledTimes(0)
   const response=await onRequestPost({request:searchReq({application:'PRIVATE_KNOWN_ONLY_TO_BROWSER'}),env:staged})
   expect(response.status).toBe(200)
-  expect(await response.json()).toMatchObject({start:1,next:13,total:21})
+  expect(await response.json()).toMatchObject({start:1,next:7,total:21})
   expect(fetch.mock.calls[1][0]).not.toContain('PRIVATE_KNOWN_ONLY_TO_BROWSER')
-  expect(fetch.mock.calls[1][1].headers['X-OPS-Range']).toBe('1-12')
-  expect((await onRequestPost({request:searchReq({start:13}),env:staged})).status).toBe(503)
-  expect(fetch.mock.calls[2][1].headers['X-OPS-Range']).toBe('13-24')
+  expect(fetch.mock.calls[1][1].headers['X-OPS-Range']).toBe('1-6')
+  expect((await onRequestPost({request:searchReq({start:7}),env:staged})).status).toBe(503)
+  expect(fetch.mock.calls[2][1].headers['X-OPS-Range']).toBe('7-12')
 })
 
 it('forwards account quota for an OPS page and denial, but not from an unauthorized request', async()=>{
@@ -129,4 +129,31 @@ it('associates titles only to matching publication and prefers Spanish/English w
   <bibliographic-data><invention-title lang="de">Deutsch</invention-title><invention-title lang="en">Heating system</invention-title><invention-title lang="es">Sistema térmico</invention-title></bibliographic-data></exchange-document>
   <exchange-document country="EP" doc-number="1000000" kind="B1"><bibliographic-data><invention-title lang="es">Otro documento</invention-title></bibliographic-data></exchange-document></ops:search-result>`)
   expect(parseOpsSearch(enriched).candidates).toEqual([{publication_number:'EP1000000A1',date:'2000-05-10',title:'Sistema térmico'},{publication_number:'WO0123456A2',date:''}])
+})
+
+it('expone el estado real de OPS, el semáforo y una pausa indicada, sin enviar cabeceras privadas',()=>{
+  const at=Date.UTC(2026,11,21,12)
+  const headers=new Headers({'X-Throttling-Control':'overloaded (retrieval=yellow:50, search=black:0, inpadoc=green:8)','Retry-After':'60000','Authorization':'private'})
+  expect(opsControlHeaders(headers,403,'search',at)).toEqual({
+    'X-OPS-Upstream-Status':'403','X-OPS-Service-State':'overloaded','X-OPS-search-Light':'black','X-OPS-search-Limit':'0',
+    'X-OPS-retrieval-Light':'yellow','X-OPS-retrieval-Limit':'50','X-OPS-Retry-At':String(at+60_000),
+  })
+})
+it('distingue acceso denegado, saturación de una consulta y cuota semanal en el servidor',async()=>{
+  const fetch=vi.fn().mockResolvedValueOnce(Response.json({access_token:'fixture',expires_in:300}))
+    .mockResolvedValueOnce(new Response('<error>CLIENT.RobotDetected</error>',{status:403}))
+    .mockResolvedValueOnce(new Response('<error>SERVER.LimitedServerResources</error>',{status:503}))
+    .mockResolvedValueOnce(new Response('<error>private text</error>',{status:403,headers:{'X-Rejection-Reason':'RegisteredQuotaPerWeek'}}))
+  vi.stubGlobal('fetch',fetch)
+  const scoped={...env,EPO_OPS_KEY:'error-classification-test'}
+  const denial=await onRequestPost({request:searchReq({}),env:scoped})
+  expect(denial.headers.get('X-OPS-Upstream-Status')).toBe('403')
+  expect(await denial.json()).toMatchObject({code:'denied'})
+  const resource=await onRequestPost({request:searchReq({}),env:scoped})
+  expect(resource.headers.get('X-OPS-Upstream-Status')).toBe('503')
+  expect(await resource.json()).toMatchObject({code:'resources'})
+  const quota=await onRequestPost({request:searchReq({}),env:scoped})
+  const error=await quota.json()
+  expect(error.code).toBe('quota')
+  expect(JSON.stringify(error)).not.toContain('private text')
 })

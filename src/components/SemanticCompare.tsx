@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { ArrowUpRight, CircleHelp, Download, FileText, GitCompareArrows, KeyRound, LoaderCircle, Plus, Square, Trash2, Upload } from 'lucide-react'
 import { changeClaimPublication, type ClaimDoc, type Comparison, type RunMessage, type RunOutput, type RunRequest } from './semantic/comparison'
-import { normalizePublication, publicationLink, quotaFromResponse, requestOpsClaims, type OpsQuotaReading, type RetrievedClaims } from './semantic/opsLookup'
+import { normalizePublication, publicationLink, postOps, OpsRequestError, requestOpsClaims, type OpsQuotaReading, type RetrievedClaims } from './semantic/opsLookup'
 import type { SearchConcept } from '../utils/strategy'
 import { designOpsPlan, previewQuery, balancedCandidates, batchSize, maxRetained, type OpsPlan, type Candidate } from './semantic/discoveryPlan'
 
@@ -57,15 +57,10 @@ function TextUpload({ label, onFile }: { label: string; onFile: (file: File) => 
   </label>
 }
 
-async function requestOpsPage(plan: OpsPlan, before: string, key: string, signal: AbortSignal, receiveQuota: (reading: OpsQuotaReading) => void) {
-  const response = await fetch('/api/patents', {
-    method:'POST', signal, headers:{ 'Content-Type':'application/json','X-Patents-Key':key },
-    body:JSON.stringify({ mode:'search', groups:plan.groups, start:plan.start, before }),
-  })
-  const quota = quotaFromResponse(response.headers)
-  if (quota) receiveQuota(quota)
+async function requestOpsPage(plan: OpsPlan, before: string, key: string, signal: AbortSignal, receiveQuota: (reading: OpsQuotaReading) => void,onWait?:(seconds:number)=>void) {
+  const response=await postOps({mode:'search',groups:plan.groups,start:plan.start,before},key,signal,'search',receiveQuota,onWait)
   const data = await response.json().catch(() => null)
-  if (!response.ok) throw new Error(typeof data?.error === 'string' ? data.error : 'No se pudo buscar en OPS.')
+  if (!response.ok) throw new OpsRequestError(typeof data?.error === 'string' ? data.error : 'No se pudo buscar en OPS.',typeof data?.code==='string'?data.code:undefined,response.status)
   if (!Array.isArray(data?.candidates) || !Number.isSafeInteger(data.total) || data.total < 0 || typeof data.query !== 'string' ||
     !(data.next === null || Number.isInteger(data.next) && data.next > (plan.start ?? 0) && data.next <= 2000))
     throw new Error('OPS no devolvió una tanda verificable.')
@@ -100,12 +95,6 @@ function StrategyDiscovery({ caseId, concepts, exact, application, apiKey, docs,
   const engine = useRef<Worker>(null)
   const sequence = useRef(0)
   const claimsCache = useRef(new Map<string, RetrievedClaims | null>())
-  const lastRequest = useRef(0)
-  async function pace(signal: AbortSignal) {
-    const delay=Math.max(0,1100-(Date.now()-lastRequest.current));
-    if(delay)await new Promise<void>(resolve=>window.setTimeout(resolve,delay));
-    signal.throwIfAborted();lastRequest.current=Date.now()
-  }
   useEffect(() => {mounted.current=true;return () => {mounted.current=false;abort.current?.abort();engine.current?.terminate()}}, [])
   function refresh() {
     if(!mounted.current)return
@@ -138,7 +127,7 @@ function StrategyDiscovery({ caseId, concepts, exact, application, apiKey, docs,
       catch { failed() }
     })
   }
-  async function next(action: 'start' | 'expand' | 'review', only?: string) {
+  async function next(action: 'start' | 'expand' | 'review', only?: string, queryIndex?:number) {
     const reset = action === 'start'
     if (abort.current) return
     if (!apiKey.trim()) {setError('Escribe la clave de acceso del Comparador.');askKey();return}
@@ -163,15 +152,28 @@ function StrategyDiscovery({ caseId, concepts, exact, application, apiKey, docs,
       if(action !== 'review') {
         // Query all not-yet-visited combinations before requesting further pages.
         const plans=current.plans
-        const initial=plans.map((p,idx)=>({p,idx})).filter(({p})=>p.total===undefined)
-        const available=initial.length?initial:plans.map((p,idx)=>({p,idx})).filter(({p})=>p.start!==null)
+        const all=plans.map((p,idx)=>({p,idx}))
+        const initial=all.filter(({p})=>p.total===undefined&&p.errorKind!=='query')
+        const available=queryIndex!==undefined?all.filter(({idx})=>idx===queryIndex):initial.length?initial:all.filter(({p})=>p.start!==null&&p.errorKind!=='query')
         for(const {p:plan,idx} of available) {
           controller.signal.throwIfAborted()
           if(current.candidates.size>=maxRetained){current.limitHit=true;break}
           if(plan.start===null) continue
           setProgress('Consultando C'+(idx+1)+' de '+plans.length+' · '+plan.level)
-          await pace(controller.signal)
-          const response=await requestOpsPage(plan,current.before,apiKey,controller.signal,receiveQuota)
+          let response:Awaited<ReturnType<typeof requestOpsPage>>
+          try {
+            response=await requestOpsPage(plan,current.before,apiKey,controller.signal,receiveQuota,seconds=>setProgress('C'+(idx+1)+' · Pausa de OPS: '+seconds+' s.'))
+          }catch(e){
+            if(controller.signal.aborted)throw e
+            plan.error=e instanceof Error?e.message:'Consulta no completada.'
+            plan.errorKind=e instanceof OpsRequestError&&e.querySpecific?'query':'temporary'
+            refresh()
+            // A rejected expression/resource issue is distinct from a service-wide
+            // restriction. Keep its failure visible; never skip a service denial.
+            if(plan.errorKind==='query')continue
+            throw e
+          }
+          plan.error=undefined;plan.errorKind=undefined
           plan.start=response.next; plan.total=response.total; plan.query=response.query
           for(const row of response.candidates) {
             const prior=current.candidates.get(row.publication_number)
@@ -197,8 +199,7 @@ function StrategyDiscovery({ caseId, concepts, exact, application, apiKey, docs,
             current.reviewed.set(row.publication_number,hit)
             if(hit) entries.push(hit)
           }else{
-            await pace(controller.signal)
-            const result=await requestOpsClaims(row.publication_number,apiKey,controller.signal,receiveQuota)
+            const result=await requestOpsClaims(row.publication_number,apiKey,controller.signal,receiveQuota,seconds=>setProgress('Pausa de OPS: '+seconds+' s · '+row.publication_number))
             current.reviewed.set(row.publication_number,result.kind==='found'?result.entry:null)
             if(claimsCache.current.size>=72) claimsCache.current.delete(claimsCache.current.keys().next().value!)
             claimsCache.current.set(row.publication_number,result.kind==='found'?result.entry:null)
@@ -223,7 +224,7 @@ function StrategyDiscovery({ caseId, concepts, exact, application, apiKey, docs,
   const withText=r? [...r.reviewed.values()].filter(Boolean).length:0
   const changed=!!r&&(r.before!==before||JSON.stringify([exact, concepts])!==r.signature)
   const changedText=!!r&&r.application!==application
-  const hasMore=!!r&&r.candidates.size<maxRetained&&r.plans.some(p=>p.start!==null)
+  const hasMore=!!r&&r.candidates.size<maxRetained&&r.plans.some(p=>p.start!==null&&p.errorKind!=='query')
   const canReview=!!r&&(changedText&&withText>0 || r.ranked.size<withText || r.reviewed.size<r.candidates.size)
   const selectedNumbers=new Map(docs.map((d,i)=>[normalizePublication(d.number),i+1]))
   let planned: OpsPlan[]=[]
@@ -243,7 +244,7 @@ function StrategyDiscovery({ caseId, concepts, exact, application, apiKey, docs,
         <input type="date" className="pc-input" value={before} onChange={e=>setBefore(e.currentTarget.value)} disabled={busy}/></label>
       {(!r||changed)? <button type="button" className="pc-button pc-primary" disabled={busy} onClick={()=>void next('start')}>Buscar desde la tabla</button>:
         <><button type="button" className="pc-button pc-primary" disabled={busy||!canReview} onClick={()=>void next('review')}>Comparar siguiente tanda (hasta 12)</button>
-          {hasMore&&<button type="button" className="pc-button" disabled={busy} onClick={()=>void next('expand')}>{r.plans.some(p=>p.total===undefined)?'Consultar combinaciones pendientes':'Traer más publicaciones'}</button>}
+          {hasMore&&<button type="button" className="pc-button" disabled={busy} onClick={()=>void next('expand')}>{r.plans.some(p=>p.total===undefined&&p.errorKind!=='query')?'Consultar combinaciones pendientes':'Traer más publicaciones'}</button>}
           <button type="button" className="pc-button" disabled={busy} onClick={()=>void next('start')}>Nueva búsqueda</button></>}
       {busy&&<button type="button" className="pc-button" onClick={()=>abort.current?.abort()}>Detener</button>}
     </div>
@@ -257,7 +258,10 @@ function StrategyDiscovery({ caseId, concepts, exact, application, apiKey, docs,
       <tbody className="divide-y divide-[var(--pc-border)]">{shownPlans.map((p,i)=><tr key={i} className="align-top">
         <td className="p-2 whitespace-nowrap"><strong>C{i+1}</strong><br/>{p.level}</td>
         <td className="p-2 min-w-52">{p.label}<details className="pc-muted"><summary className="cursor-pointer">Ver expresión</summary><p className="whitespace-pre-wrap break-all">{p.query||previewQuery(p,r?r.before:before)}</p></details></td>
-        <td className="p-2 text-right">{p.total===undefined?'Pendiente':p.total.toLocaleString('es-MX')}</td>
+        <td className="p-2 text-right">{p.total===undefined?(p.error?'No completada':'Pendiente'):p.total.toLocaleString('es-MX')}
+          {p.error&&<p className="mt-1 text-xs text-amber-900">{p.error}</p>}
+          {r&&p.start!==null&&<button className="pc-link block ml-auto mt-1" disabled={busy||changed} type="button" onClick={()=>void next('expand',undefined,i)}>{p.error?'Revisar C'+(i+1):'Consultar C'+(i+1)}</button>}
+        </td>
         <td className="p-2 text-right">{r?<button type="button" className="pc-link" aria-label={'Ver publicaciones de C'+(i+1)} onClick={()=>{setQueryFilter(i);setPage(0);setFilter('all')}}>{[...r.candidates.values()].filter(c=>c.queries.has(i)).length}</button>:'—'}</td>
       </tr>)}</tbody></table>
     </div>}
@@ -327,6 +331,8 @@ function OpsQuotaMeter({ current, lastKnown }: { current?: OpsQuotaReading; last
     </div>
     {percent !== undefined && <progress className={'block h-2 w-full ' + (alert ? 'accent-rose-700' : percent >= 80 ? 'accent-amber-600' : 'accent-[#40592e]')}
       aria-label="Porcentaje de cuota semanal gratuita de OPS utilizado" value={percent} max={100} />}
+    {current?.upstreamStatus!==undefined&&<p className="text-slate-600">Respuesta de OPS: HTTP {current.upstreamStatus}{current.searchLight?' · Búsqueda: '+({green:'disponible',yellow:'moderada',red:'restringida',black:'suspendida'}[current.searchLight]):''}{current.searchLimit!==undefined?' · '+current.searchLimit+' consultas por minuto informadas':''}.</p>}
+    {current?.retryAt&&<p className="text-amber-900">Última pausa indicada por la EPO hasta {new Date(current.retryAt).toLocaleTimeString('es-MX')}.</p>}
     {lastKnown && <p className="text-slate-600">Lectura de la EPO: {new Date(lastKnown.checkedAt).toLocaleString('es-MX',{dateStyle:'short',timeStyle:'short'})}.</p>}
   </div>
 }
@@ -490,7 +496,7 @@ export function SemanticCompare({ caseId, concepts = [], exact = false }: { case
       }
     }, 31000)
     try {
-      const response = await requestOpsClaims(doc.number, apiKey, controller.signal, receiveQuota)
+      const response = await requestOpsClaims(doc.number, apiKey, controller.signal, receiveQuota,seconds=>show(doc.id,{kind:'info',text:'Pausa de OPS: '+seconds+' s.'}))
       if (!stillCurrent()) return
       if (response.kind === 'empty') { show(doc.id, { kind: 'warning', text: response.message }); return }
       const found = response.entry

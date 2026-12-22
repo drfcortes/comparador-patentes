@@ -1,7 +1,7 @@
 import type { SearchConcept, SearchField } from '../../utils/strategy'
 
 export type OpsGroup = { field: string; terms: string[]; operator: '=' | 'all' }
-export type OpsPlan = { label: string; level: 'Precisa' | 'Intermedia' | 'Amplia'; groups: OpsGroup[]; start: number | null; total?: number; query?: string }
+export type OpsPlan = { label: string; level: 'Precisa' | 'Intermedia' | 'Amplia'; groups: OpsGroup[]; start: number | null; total?: number; query?: string; error?:string; errorKind?:'query'|'temporary' }
 export type Candidate = { publication_number: string; date: string; title?: string; queries: Set<number> }
 const opsField: Record<SearchField, string> = { ti:'ti', ab:'ab', claims:'ta', desc:'ta', ctxt:'ta', ftxt:'ta', nftxt:'ta', cl:'cl', ipc:'ipc', cpc:'cpc' }
 const classFields = new Set(['cl','ipc','cpc'])
