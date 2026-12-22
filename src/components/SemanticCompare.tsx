@@ -2,10 +2,12 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { ArrowUpRight, CircleHelp, Download, FileText, GitCompareArrows, KeyRound, LoaderCircle, Plus, Square, Trash2, Upload } from 'lucide-react'
 import { changeClaimPublication, type ClaimDoc, type Comparison, type RunMessage, type RunOutput, type RunRequest } from './semantic/comparison'
 import { normalizePublication, publicationLink, quotaFromResponse, requestOpsClaims, type OpsQuotaReading, type RetrievedClaims } from './semantic/opsLookup'
-import type { SearchConcept, SearchField } from '../utils/strategy'
+import type { SearchConcept } from '../utils/strategy'
+import { designOpsPlan, previewQuery, balancedCandidates, batchSize, maxRetained, type OpsPlan, type Candidate } from './semantic/discoveryPlan'
 
 import { readWorkspaceCase, writeDrafts } from '../lib/expediente/workspace'
 import { restoreComparison } from './semantic/savedResult'
+import { restoreDiscovery, serializeDiscovery, type SearchRun } from './semantic/discoverySnapshot'
 
 const APPLICATION = 'application-claims'
 const newDoc = (): ClaimDoc => ({ id: crypto.randomUUID(), number: '', claims: '' })
@@ -55,40 +57,6 @@ function TextUpload({ label, onFile }: { label: string; onFile: (file: File) => 
   </label>
 }
 
-type OpsGroup = { field: string; terms: string[]; operator: '=' | 'all' }
-type OpsPlan = { label: string; groups: OpsGroup[]; start: number | null; total?: number; query?: string }
-type Candidate = { publication_number: string; date: string; queries: Set<number> }
-type SearchRun = {
-  plans: OpsPlan[]; candidates: Map<string, Candidate>; reviewed: Map<string, RetrievedClaims | null>
-  ranked: Map<string, Comparison>; application: string; before: string; turn: number; signature: string; limitHit: boolean; applicationLimited?: boolean
-}
-
-const opsField: Record<SearchField, string> = { ti:'ti', ab:'ab', claims:'ta', desc:'ta', ctxt:'ta', ftxt:'ta', nftxt:'ta', cl:'cl', ipc:'ipc', cpc:'cpc' }
-const classFields = new Set(['cl','ipc','cpc'])
-const batchSize = 12
-const maxRetained = 180
-
-function designOpsPlan(concepts: SearchConcept[], exact: boolean): { plans: OpsPlan[]; signature: string } {
-  const signature = JSON.stringify([exact, concepts])
-  const rows = concepts.filter(row => row.enabled && row.terms.some(term => term.trim()))
-  if (!rows.length) throw new Error('Primero agrega o importa palabras clave en Búsquedas → Estrategia avanzada.')
-  if (rows.length > 16) throw new Error('OPS admite aquí hasta 16 conceptos habilitados. Desactiva algunos en tu tabla y vuelve a intentar.')
-  if (rows.some(row => !Object.hasOwn(opsField, row.field))) throw new Error('Revisa los campos de tu tabla.')
-  const optional = rows.filter(row => !row.required && !row.core && !classFields.has(row.field))
-    .sort((a,b) => (Number.isFinite(a.weight) ? a.weight : 0) - (Number.isFinite(b.weight) ? b.weight : 0))
-  const make = (set: SearchConcept[], label: string): OpsPlan => ({
-    label, start: 1, groups: set.map(row => ({ field: opsField[row.field], terms: row.terms.map(term => term.trim()).filter(Boolean), operator: exact ? '=' : 'all' })),
-  })
-  const plans = [make(rows, 'Estrategia completa')]
-  for (const omit of optional.slice(0,2)) {
-    const rest = rows.filter(row => row !== omit)
-    if (rest.some(row => !classFields.has(row.field))) plans.push(make(rest, 'Sin «' + (omit.concept.trim() || omit.terms[0]) + '»'))
-  }
-  const seen = new Set<string>()
-  return { plans: plans.filter(p => { const k = JSON.stringify(p.groups); if (seen.has(k)) return false; seen.add(k); return true }),
-    signature }
-}
-
 async function requestOpsPage(plan: OpsPlan, before: string, key: string, signal: AbortSignal, receiveQuota: (reading: OpsQuotaReading) => void) {
   const response = await fetch('/api/patents', {
     method:'POST', signal, headers:{ 'Content-Type':'application/json','X-Patents-Key':key },
@@ -102,29 +70,50 @@ async function requestOpsPage(plan: OpsPlan, before: string, key: string, signal
     !(data.next === null || Number.isInteger(data.next) && data.next > (plan.start ?? 0) && data.next <= 2000))
     throw new Error('OPS no devolvió una tanda verificable.')
   return { query:data.query as string,total:data.total as number,next:data.next as number|null,
-    candidates:data.candidates.filter((r: unknown): r is Pick<Candidate,'publication_number'|'date'> => {
+    candidates:data.candidates.filter((r: unknown): r is Pick<Candidate,'publication_number'|'date'|'title'> => {
       if (!r || typeof r !== 'object') return false
-      const { publication_number, date } = r as Record<string,unknown>
-      return typeof publication_number === 'string' && /^[A-Z]{2}\d{3,16}[A-Z]\d{0,2}$/.test(publication_number) && typeof date === 'string'
-    }).slice(0,batchSize) as Pick<Candidate,'publication_number'|'date'>[] }
+      const { publication_number, date, title } = r as Record<string,unknown>
+      return typeof publication_number === 'string' && /^[A-Z]{2}\d{3,16}[A-Z]\d{0,2}$/.test(publication_number) && typeof date === 'string' && (title===undefined||typeof title==='string')
+    }).slice(0,batchSize) as Pick<Candidate,'publication_number'|'date'|'title'>[] }
 }
 
-function StrategyDiscovery({ concepts, exact, application, apiKey, docs, add, askKey, receiveQuota }: {
+function StrategyDiscovery({ caseId, concepts, exact, application, apiKey, docs, add, askKey, receiveQuota }: {
+  caseId: string;
   concepts: SearchConcept[]; exact: boolean; application: string; apiKey: string; docs: ClaimDoc[]
   add: (row: RetrievedClaims) => void; askKey: () => void; receiveQuota: (reading: OpsQuotaReading) => void
 }) {
-  const [before,setBefore] = useState('')
+  const [stored] = useState(()=>{try{return readWorkspaceCase(localStorage,caseId).drafts.discovery??null}catch{return null}})
+  const [initialRun] = useState(()=>restoreDiscovery(stored))
+  const [before,setBefore] = useState(initialRun?.before??'')
+  const [saveWarning,setSaveWarning] = useState('')
+  const lastSaved = useRef(stored)
+  const mounted = useRef(true)
   const [progress,setProgress] = useState('')
   const [error,setError] = useState('')
   const [busy,setBusy] = useState(false)
-  const [display,setDisplay] = useState<SearchRun | null>(null)
-  const run = useRef<SearchRun>(null)
+  const [display,setDisplay] = useState<SearchRun | null>(initialRun)
+  const [filter,setFilter] = useState<'all'|'ranked'|'empty'|'pending'>('all')
+  const [queryFilter,setQueryFilter] = useState<number|null>(null)
+  const [page,setPage] = useState(0)
+  const run = useRef<SearchRun>(initialRun)
   const abort = useRef<AbortController>(null)
   const engine = useRef<Worker>(null)
   const sequence = useRef(0)
   const claimsCache = useRef(new Map<string, RetrievedClaims | null>())
-  useEffect(() => () => { abort.current?.abort(); engine.current?.terminate() }, [])
-  function refresh() { const active = run.current; setDisplay(active ? { ...active } : null) }
+  const lastRequest = useRef(0)
+  async function pace(signal: AbortSignal) {
+    const delay=Math.max(0,1100-(Date.now()-lastRequest.current));
+    if(delay)await new Promise<void>(resolve=>window.setTimeout(resolve,delay));
+    signal.throwIfAborted();lastRequest.current=Date.now()
+  }
+  useEffect(() => {mounted.current=true;return () => {mounted.current=false;abort.current?.abort();engine.current?.terminate()}}, [])
+  function refresh() {
+    if(!mounted.current)return
+    const active = run.current; setDisplay(active ? { ...active } : null)
+    if(!active)return
+    try {const raw=serializeDiscovery(active);writeDrafts(localStorage,caseId,{discovery:raw},{discovery:lastSaved.current});lastSaved.current=raw;setSaveWarning('')}
+    catch(e){setSaveWarning(e instanceof Error?e.message:'La búsqueda no se pudo guardar en este navegador.')}
+  }
   async function rank(text: string, entries: RetrievedClaims[], controller: AbortController) {
     if (!engine.current) engine.current = new Worker(new URL('./semantic/compare.worker.ts', import.meta.url),{type:'module'})
     const w = engine.current
@@ -149,17 +138,19 @@ function StrategyDiscovery({ concepts, exact, application, apiKey, docs, add, as
       catch { failed() }
     })
   }
-  async function next(reset: boolean) {
+  async function next(action: 'start' | 'expand' | 'review', only?: string) {
+    const reset = action === 'start'
     if (abort.current) return
     if (!apiKey.trim()) {setError('Escribe la clave de acceso del Comparador.');askKey();return}
-    if (!application.trim()) {setError('Escribe una característica o pega las reivindicaciones en Solicitud en estudio.');return}
+    if (action==='review' && !application.trim()) {setError('Escribe o pega las reivindicaciones en Solicitud en estudio para compararlas.');return}
     setError('')
     if (reset || !run.current) {
-      try { const plan=designOpsPlan(concepts,exact); run.current={...plan,application,before,candidates:new Map(),reviewed:new Map(),ranked:new Map(),turn:0,limitHit:false} }
+      try { const plan=designOpsPlan(concepts,exact); setFilter('all');setQueryFilter(null);setPage(0);run.current={...plan,application,before,candidates:new Map(),reviewed:new Map(),ranked:new Map(),limitHit:false} }
       catch(e) {setError(e instanceof Error ? e.message : 'No se pudo leer la tabla.');return}
     }
     const current = run.current
-    if (application!==current.application || before!==current.before || JSON.stringify([exact, concepts])!==current.signature) {setError('Cambió el texto, la fecha o la estrategia; usa «Nueva búsqueda» para no mezclar resultados.');return}
+    if (before!==current.before || JSON.stringify([exact, concepts])!==current.signature) {setError('Cambió el texto, la fecha o la estrategia; usa «Nueva búsqueda» para no mezclar resultados.');return}
+    if (application!==current.application) {current.application=application;current.ranked.clear();current.applicationLimited=false}
     const controller = new AbortController()
     abort.current=controller
     setBusy(true)
@@ -167,40 +158,33 @@ function StrategyDiscovery({ concepts, exact, application, apiKey, docs, add, as
     refresh()
     try {
       const known = new Map(docs.filter(doc=>doc.source==='EPO OPS' && doc.claims.trim()).map(doc=>[normalizePublication(doc.number),doc.claims]))
-      const remaining = () => [...current.candidates.values()].filter(row=>!current.reviewed.has(row.publication_number))
       const unranked = [...current.reviewed.values()].filter((v): v is RetrievedClaims => v!==null && !current.ranked.has(v.publication_number))
-      const entries = unranked.slice(0,batchSize)
-      if (!entries.length) {
+      const entries = (only?unranked.filter(v=>v.publication_number===only):unranked).slice(0,batchSize)
+      if(action !== 'review') {
+        // Query all not-yet-visited combinations before requesting further pages.
         const plans=current.plans
-        const collected: { idx: number; rows: Pick<Candidate, 'publication_number' | 'date'>[] }[] = []
-        for(let attempt=0;attempt<plans.length && (reset || current.candidates.size===0 || remaining().length<batchSize && !collected.length) && current.candidates.size<maxRetained;attempt++){
-          const idx=current.turn%plans.length
-          const plan=plans[idx]
-          if(plan.start!==null){
-            const response=await requestOpsPage(plan,current.before,apiKey,controller.signal,receiveQuota)
-            plan.start=response.next; plan.total=response.total; plan.query=response.query
-            collected.push({idx,rows:response.candidates})
-            // Preserve pages even if the next search stalls; only send claims on user-requested batches.
-            for(let rowIndex=0;rowIndex<response.candidates.length;rowIndex++){
-              const row=response.candidates[rowIndex]
-              const prior=current.candidates.get(row.publication_number)
-              if(prior) prior.queries.add(idx)
-              else if(current.candidates.size<maxRetained) current.candidates.set(row.publication_number,{...row,queries:new Set([idx])})
-              else current.limitHit=true
-            }
-            refresh()
+        const initial=plans.map((p,idx)=>({p,idx})).filter(({p})=>p.total===undefined)
+        const available=initial.length?initial:plans.map((p,idx)=>({p,idx})).filter(({p})=>p.start!==null)
+        for(const {p:plan,idx} of available) {
+          controller.signal.throwIfAborted()
+          if(current.candidates.size>=maxRetained){current.limitHit=true;break}
+          if(plan.start===null) continue
+          setProgress('Consultando C'+(idx+1)+' de '+plans.length+' · '+plan.level)
+          await pace(controller.signal)
+          const response=await requestOpsPage(plan,current.before,apiKey,controller.signal,receiveQuota)
+          plan.start=response.next; plan.total=response.total; plan.query=response.query
+          for(const row of response.candidates) {
+            const prior=current.candidates.get(row.publication_number)
+            if(prior) {prior.queries.add(idx);if(!prior.date)prior.date=row.date;if(!prior.title)prior.title=row.title}
+            else if(current.candidates.size<maxRetained) current.candidates.set(row.publication_number,{...row,queries:new Set([idx])})
+            else current.limitHit=true
           }
-          current.turn++
+          refresh()
         }
-        const ordered = new Map<string,Candidate>()
-        for(let i=0;i<batchSize;i++) for(const page of collected) {
-          const hit=page.rows[i]
-          const full=hit&&current.candidates.get(hit.publication_number)
-          if(full) ordered.set(full.publication_number,full)
-        }
-        const queued=remaining()
-        // Prioritize unreviewed entries from earlier pages on subsequent batches.
-        const pending=(reset ? [...ordered.values()].filter(row=>!current.reviewed.has(row.publication_number)) : queued).slice(0,batchSize)
+        return
+      }
+      if(entries.length<batchSize) {
+        const pending=only?[...current.candidates.values()].filter(c=>c.publication_number===only&&!current.reviewed.has(only)):balancedCandidates(current.candidates.values(),current.reviewed,current.plans.length,batchSize-entries.length)
         for(const [i,row] of pending.entries()){
           controller.signal.throwIfAborted()
           setProgress('Revisando publicaciones: '+(i+1)+' de '+pending.length+' en esta tanda…')
@@ -213,6 +197,7 @@ function StrategyDiscovery({ concepts, exact, application, apiKey, docs, add, as
             current.reviewed.set(row.publication_number,hit)
             if(hit) entries.push(hit)
           }else{
+            await pace(controller.signal)
             const result=await requestOpsClaims(row.publication_number,apiKey,controller.signal,receiveQuota)
             current.reviewed.set(row.publication_number,result.kind==='found'?result.entry:null)
             if(claimsCache.current.size>=72) claimsCache.current.delete(claimsCache.current.keys().next().value!)
@@ -235,55 +220,85 @@ function StrategyDiscovery({ concepts, exact, application, apiKey, docs, add, as
   }
   const r=display
   const supported=concepts.filter(c=>c.enabled&&c.terms.some(t=>t.trim())).length
-  const selected=new Set(docs.map(d=>normalizePublication(d.number)))
   const withText=r? [...r.reviewed.values()].filter(Boolean).length:0
-  const changed=!!r&&(r.application!==application||r.before!==before||JSON.stringify([exact, concepts])!==r.signature)
-  const hasMore=!!r&&(r.ranked.size<withText || r.reviewed.size<r.candidates.size || (r.candidates.size<maxRetained && r.plans.some(p=>p.start!==null)))
+  const changed=!!r&&(r.before!==before||JSON.stringify([exact, concepts])!==r.signature)
+  const changedText=!!r&&r.application!==application
+  const hasMore=!!r&&r.candidates.size<maxRetained&&r.plans.some(p=>p.start!==null)
+  const canReview=!!r&&(changedText&&withText>0 || r.ranked.size<withText || r.reviewed.size<r.candidates.size)
+  const selectedNumbers=new Map(docs.map((d,i)=>[normalizePublication(d.number),i+1]))
+  let planned: OpsPlan[]=[]
+  try {planned=designOpsPlan(concepts,exact).plans} catch { /* shown when initiating */ }
+  const shownPlans=r?r.plans:planned
+  const results=r?[...r.candidates.values()].filter(c=>queryFilter===null||c.queries.has(queryFilter)).sort((a,b)=>(changedText?0:(r.ranked.get(b.publication_number)?.score??-1)-(r.ranked.get(a.publication_number)?.score??-1))||b.queries.size-a.queries.size).filter(c=>filter==='all'||(filter==='ranked'&&!changedText&&r.ranked.has(c.publication_number))||(filter==='empty'&&r.reviewed.has(c.publication_number)&&!r.reviewed.get(c.publication_number))||(filter==='pending'&&!r.reviewed.has(c.publication_number))):[]
+  const pages=Math.max(1,Math.ceil(results.length/12))
+  const visiblePage=Math.min(page,pages-1)
   return <section className="pc-panel space-y-3" aria-labelledby="ops-discover">
     <div className="flex flex-wrap items-start justify-between gap-2">
-      <div><h3 id="ops-discover" className="text-base font-bold text-[#2b4223]">Buscar reivindicaciones parecidas</h3>
-        <p className="pc-muted">Usa tu tabla de estrategia para encontrar publicaciones. La comparación se hace aquí, sin enviar el texto completo de tu solicitud.</p></div>
-      <span className="pc-pill">{supported} {supported===1?'concepto activo':'conceptos activos'}</span>
+      <div><h3 id="ops-discover" className="text-base font-bold text-[#2b4223]">Búsqueda de anterioridades desde la estrategia</h3>
+        <p className="pc-muted">1. Busca las combinaciones. 2. Revisa reivindicaciones. 3. Selecciona los documentos D que te interesen.</p></div>
+      <span className="pc-pill">{supported} conceptos activos · {planned.length} combinaciones</span>
     </div>
-    <p className="pc-muted">OPS busca candidatos en títulos, resúmenes y clasificaciones. Si tu tabla usa texto completo, descripción o reivindicaciones, sus palabras se buscan en título o resumen en esta etapa.</p>
     <div className="flex flex-wrap items-end gap-2">
       <label className="grid gap-1 text-xs font-semibold">Publicadas antes de (opcional)
         <input type="date" className="pc-input" value={before} onChange={e=>setBefore(e.currentTarget.value)} disabled={busy}/></label>
-      {(!r || changed || !hasMore)
-        ? <button type="button" className="pc-button pc-primary" disabled={busy} onClick={()=>void next(true)}>{r?'Nueva búsqueda':'Buscar desde la tabla'}</button>
-        : <><button type="button" className="pc-button pc-primary" disabled={busy} onClick={()=>void next(false)}>Revisar siguiente tanda</button>
-          <button type="button" className="pc-button" disabled={busy} onClick={()=>void next(true)}>Nueva búsqueda</button></>}
+      {(!r||changed)? <button type="button" className="pc-button pc-primary" disabled={busy} onClick={()=>void next('start')}>Buscar desde la tabla</button>:
+        <><button type="button" className="pc-button pc-primary" disabled={busy||!canReview} onClick={()=>void next('review')}>Comparar siguiente tanda (hasta 12)</button>
+          {hasMore&&<button type="button" className="pc-button" disabled={busy} onClick={()=>void next('expand')}>{r.plans.some(p=>p.total===undefined)?'Consultar combinaciones pendientes':'Traer más publicaciones'}</button>}
+          <button type="button" className="pc-button" disabled={busy} onClick={()=>void next('start')}>Nueva búsqueda</button></>}
       {busy&&<button type="button" className="pc-button" onClick={()=>abort.current?.abort()}>Detener</button>}
     </div>
+    <p className="pc-muted">Los conceptos obligatorios, núcleo y clasificación se mantienen. Las variantes amplían o acotan los términos restantes. OPS consulta título/resumen para campos de texto completo; el texto de la solicitud se compara solo en tu navegador.</p>
     {progress&&<p className="pc-muted" role="status">{progress}</p>}
-    {error&&<p className="pc-message pc-error" role="alert">{error}</p>}
+    {saveWarning&&<p className="pc-message pc-warning" role="alert">{saveWarning}</p>}
+    {error&&<p className="pc-message pc-error" role="alert">{error} {r&&r.candidates.size>0?'Puedes consultar lo ya obtenido o reanudar solo las combinaciones pendientes.':''}</p>}
+    {changed&&<p className="pc-message pc-warning">Cambió la estrategia o la fecha. Los resultados visibles corresponden a la búsqueda anterior.</p>}
+    {shownPlans.length>0&&<div className="overflow-x-auto rounded-lg border border-[var(--pc-border)]">
+      <table className="w-full text-left text-xs"><thead className="bg-[#edf2e6]"><tr><th className="p-2">Consulta</th><th className="p-2">Conceptos combinados</th><th className="p-2 text-right">En OPS</th><th className="p-2 text-right">Obtenidos</th></tr></thead>
+      <tbody className="divide-y divide-[var(--pc-border)]">{shownPlans.map((p,i)=><tr key={i} className="align-top">
+        <td className="p-2 whitespace-nowrap"><strong>C{i+1}</strong><br/>{p.level}</td>
+        <td className="p-2 min-w-52">{p.label}<details className="pc-muted"><summary className="cursor-pointer">Ver expresión</summary><p className="whitespace-pre-wrap break-all">{p.query||previewQuery(p,r?r.before:before)}</p></details></td>
+        <td className="p-2 text-right">{p.total===undefined?'Pendiente':p.total.toLocaleString('es-MX')}</td>
+        <td className="p-2 text-right">{r?<button type="button" className="pc-link" aria-label={'Ver publicaciones de C'+(i+1)} onClick={()=>{setQueryFilter(i);setPage(0);setFilter('all')}}>{[...r.candidates.values()].filter(c=>c.queries.has(i)).length}</button>:'—'}</td>
+      </tr>)}</tbody></table>
+    </div>}
     {r&&<>
-      <p className="pc-muted" role="status"><strong>{r.candidates.size} publicaciones únicas obtenidas</strong> · {r.reviewed.size} revisadas · {withText} con reivindicaciones · {r.ranked.size} comparadas localmente.</p>
-      <ul className="space-y-1 text-xs text-slate-700">{r.plans.map((p,i)=><li key={i}><strong>{p.label}</strong>: {p.total===undefined?'aún no consultada':p.total.toLocaleString('es-MX')+' resultados informados por OPS'}{(p.total??0)>2000?' · acota la consulta para revisar más allá del límite de OPS':''}</li>)}</ul>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="status">
+        {[['Publicaciones únicas',r.candidates.size],['Con reivindicaciones',withText],['Sin texto en OPS',r.reviewed.size-withText],['Comparadas',changedText?0:r.ranked.size]].map(([label,total])=><div key={label} className="rounded-lg border border-[var(--pc-border)] p-2"><strong className="block text-lg">{total}</strong><span className="pc-muted">{label}</span></div>)}
+      </div>
+      <p className="pc-muted">{r.plans.filter(p=>p.total!==undefined).length} de {r.plans.length} combinaciones consultadas · {r.candidates.size-r.reviewed.size} publicaciones pendientes de revisión. Los totales de OPS pueden solaparse; no se han descargado en su totalidad.</p>
       {(r.limitHit||r.candidates.size>=maxRetained)&&<p className="pc-muted">Llegaste al límite local de {maxRetained} publicaciones por búsqueda. Ajusta la tabla para explorar otro conjunto.</p>}
       {r.applicationLimited&&<p className="pc-muted">Se compararon los primeros 50 pasajes de tu texto. Divide la solicitud para revisar los restantes.</p>}
-      <p className="pc-muted">Los totales de cada consulta pueden solaparse. Sin texto en OPS no equivale a que no existan reivindicaciones. Similitud no equivale a falta de novedad.</p>
-      {changed&&<p className="pc-message pc-warning">Cambió el texto, la fecha o la estrategia. Estos resultados corresponden a la búsqueda anterior.</p>}
-      {r.reviewed.size>withText&&<details className="pc-muted">
-        <summary className="cursor-pointer">Publicaciones sin reivindicaciones recuperables ({r.reviewed.size-withText})</summary>
-        <ul className="mt-1 flex flex-wrap gap-x-3">{[...r.reviewed.entries()].filter(([,row])=>!row).map(([n])=><li key={n}><a className="pc-link" href={publicationLink(n)} target="_blank" rel="noopener noreferrer">{n}</a></li>)}</ul>
-      </details>}
-      <ol className="divide-y divide-[var(--pc-border)]">{[...r.ranked.values()].sort((a,b)=>b.score-a.score).map(result=>{
-        const candidate=r.candidates.get(result.id)
-        const row=r.reviewed.get(result.id)
-        const match=result.evidence.reduce<Comparison['evidence'][number]|undefined>((best,e)=>!best||e.score>best.score?e:best,undefined)
-        const link=publicationLink(result.number)
-        return <li className="space-y-1 py-2" key={result.id}>
-          <div className="flex flex-wrap items-center gap-2"><strong className="text-sm">{result.number}</strong><span className="pc-pill">{(result.score*100).toFixed(0)} % similitud</span>{candidate?.date ? <span className="pc-muted">{candidate.date}</span> : <span className="pc-muted">
-            {r.before ? 'Fecha no informada · anterioridad no verificada' : 'Fecha de publicación no informada'}
-          </span>}
-            {link&&<a className="pc-link" href={link} target="_blank" rel="noopener noreferrer">Espacenet <ArrowUpRight size={14} aria-hidden="true"/></a>}
-            {row&&<button className="pc-button" type="button" disabled={selected.has(result.id)} onClick={()=>add(row)}>{selected.has(result.id)?'Ya está en documentos D':'Agregar como D'}</button>}
+      {changedText&&<p className="pc-message pc-warning">Cambió el texto de la solicitud. Vuelve a comparar antes de interpretar la similitud.</p>}
+      {!!r.candidates.size&&<div className="flex flex-wrap gap-2" aria-label="Filtrar publicaciones">
+        {([['all','Todas'],['ranked','Comparadas'],['empty','Sin reivindicaciones'],['pending','Pendientes']] as const).map(([value,label])=><button key={value} type="button" aria-pressed={filter===value} className={'pc-button '+(filter===value?'pc-primary':'')} onClick={()=>{setFilter(value);setQueryFilter(null);setPage(0)}}>{label}</button>)}
+      </div>}
+      {r.candidates.size>0&&r.reviewed.size>0&&withText===0&&<p className="pc-muted">OPS no devolvió reivindicaciones de las publicaciones revisadas. Abre sus originales o agrégalas como D y pega el texto manualmente; no significa que no existan.</p>}
+      {queryFilter!==null&&<p className="pc-muted">Mostrando C{queryFilter+1} · {r.plans[queryFilter]?.label} <button className="pc-link" type="button" onClick={()=>{setQueryFilter(null);setPage(0)}}>Ver todas</button></p>}
+      <ol className="divide-y divide-[var(--pc-border)]">{results.slice(visiblePage*12,visiblePage*12+12).map(candidate=>{
+        const n=candidate.publication_number
+        const result=changedText?undefined:r.ranked.get(n)
+        const row=r.reviewed.get(n)
+        const d=selectedNumbers.get(n)
+        const match=result?.evidence.reduce<Comparison['evidence'][number]|undefined>((best,e)=>!best||e.score>best.score?e:best,undefined)
+        return <li className="space-y-2 py-3" key={n}>
+          <div className="flex flex-wrap items-center gap-2"><strong className="text-sm">{n}</strong>
+            <span className="pc-pill">{result?(result.score*100).toFixed(0)+' % similitud':row?'Texto recuperado':r.reviewed.has(n)?'Sin reivindicaciones en OPS':'Por revisar'}</span>
+            <span className="pc-muted">{candidate.date||'Fecha no informada · anterioridad no verificada'}</span>
+            <a className="pc-link" href={publicationLink(n)} target="_blank" rel="noopener noreferrer">Espacenet <ArrowUpRight size={14} aria-hidden="true"/></a>
+            {(!r.reviewed.has(n)||row&&!result)&&<button type="button" className="pc-button" disabled={busy||changed} onClick={()=>void next('review',n)}>Comparar este documento</button>}
+            <button className="pc-button" type="button" disabled={!!d||changed} onClick={()=>add(row?{...row,title:candidate.title||row.title}:{publication_number:n,claims:'',title:candidate.title})}>{d?'Agregado como D'+d:row?'Agregar documento D':'Agregar D para revisar'}</button>
           </div>
-          <p className="pc-muted">{[...(candidate?.queries??[])].map(i=>r.plans[i].label).join(' · ')}</p>
-          {match&&<p className="text-sm"><strong>{match.match.reference}:</strong> {match.match.text}</p>}
-          {result.limited&&<p className="pc-muted">Se analizaron los primeros 90 pasajes de esta publicación.</p>}
-        </li>})}</ol>
+          {candidate.title&&<p className="text-sm font-medium">{candidate.title}</p>}
+          <p className="pc-muted"><strong>Encontrado en:</strong> {[...candidate.queries].map(i=>'C'+(i+1)+' · '+r.plans[i].label).join(' / ')}</p>
+          {match&&<div className="grid gap-2 rounded-lg bg-slate-50 p-2 md:grid-cols-2">
+            <p className="text-sm break-words"><strong>Solicitud · {match.feature.reference}</strong><br/>{match.feature.text}</p>
+            <p className="text-sm break-words"><strong>Documento · {match.match.reference}</strong><br/>{match.match.text}</p></div>}
+          {result?.limited&&<p className="pc-muted">Se analizaron los primeros 90 pasajes de esta publicación.</p>}
+        </li>
+      })}</ol>
+      {pages>1&&<div className="flex flex-wrap items-center justify-between gap-2"><button type="button" className="pc-button" disabled={visiblePage===0} onClick={()=>setPage(visiblePage-1)}>Anterior</button><span className="pc-muted">Página {visiblePage+1} de {pages} · {results.length} documentos en esta lista</span><button type="button" className="pc-button" disabled={visiblePage+1>=pages} onClick={()=>setPage(visiblePage+1)}>Siguiente</button></div>}
+      {!!r.candidates.size&&!results.length&&<p className="pc-muted">No hay publicaciones en este filtro.</p>}
+      <p className="pc-muted">Una coincidencia semántica es una pista documental, no una conclusión de novedad. Puedes agregar los documentos D que necesites.</p>
     </>}
   </section>
 }
@@ -539,7 +554,7 @@ export function SemanticCompare({ caseId, concepts = [], exact = false }: { case
     <header>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-xl font-semibold tracking-tight text-slate-950">Comparar reivindicaciones</h2>
-        {output && <button type="button" className={button} onClick={() => document.getElementById('semantic-results')?.scrollIntoView({block:'start'})}>Ver resultados</button>}
+        <div className="flex flex-wrap gap-2"><button type="button" className={button} onClick={() => document.getElementById('ops-discover')?.scrollIntoView({block:'start'})}>Buscar por estrategia</button>{output && <button type="button" className={button} onClick={() => document.getElementById('semantic-results')?.scrollIntoView({block:'start'})}>Ver resultados</button>}</div>
       </div>
       <p className="mt-1 text-sm text-slate-600">Encuentra pasajes candidatos en tus documentos D con MiniLM. Los textos se analizan en tu navegador.</p>
     </header>
@@ -605,9 +620,13 @@ export function SemanticCompare({ caseId, concepts = [], exact = false }: { case
       </section>
     </div>
 
-    <StrategyDiscovery concepts={concepts} exact={exact} application={application} apiKey={apiKey} docs={docs} receiveQuota={receiveQuota} askKey={() => keyField.current?.focus()} add={row => {
-      setDocs(previous => previous.some(doc=>normalizePublication(doc.number)===row.publication_number) ? previous :
-        [...previous,{id:crypto.randomUUID(),number:row.publication_number,claims:row.claims,source:'EPO OPS'}])
+    <StrategyDiscovery caseId={caseId} concepts={concepts} exact={exact} application={application} apiKey={apiKey} docs={docs} receiveQuota={receiveQuota} askKey={() => keyField.current?.focus()} add={row => {
+      setDocs(previous => {
+        if(previous.some(doc=>normalizePublication(doc.number)===row.publication_number)) return previous
+        const empty=previous.find(doc=>!doc.number.trim()&&!doc.claims.trim()&&!doc.parked)
+        const entry={id:empty?.id||crypto.randomUUID(),number:row.publication_number,claims:row.claims,title:row.title,source:row.claims?'EPO OPS':'Manual'}
+        return empty?previous.map(doc=>doc.id===empty.id?entry:doc):[...previous,entry]
+      })
       resetComparison()
     }} />
 

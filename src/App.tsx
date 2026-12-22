@@ -286,7 +286,7 @@ function Workbench({ caseId, onSelectCase }: {caseId: string; onSelectCase: (id:
 
         {visited.has('comparacion') && (
           <section hidden={activeTab !== 'comparacion'} aria-label="Comparación de reivindicaciones" className="pc-panel pc-workspace-panel">
-            <p className="pc-muted mb-3">D1, D2 y D3 identifican los documentos de referencia en el orden en que los agregas, no las reivindicaciones.</p>
+            <p className="pc-muted mb-3">D1, D2, D3… son los documentos de referencia que tú seleccionas. Puedes agregar cuantos necesites.</p>
             <Suspense fallback={pending}><SemanticCompare caseId={caseId} concepts={concepts} exact={operator === '='} /></Suspense>
           </section>
         )}

@@ -167,7 +167,9 @@ export function buildOpsSearch(groups: unknown, before: unknown) {
 }
 
 export function parseOpsSearch(xml: string) {
-  const rows = new Map<string, { publication_number: string; date: string }>()
+  const rows = new Map<string, { publication_number: string; date: string; title?: string }>()
+  const titles = new Map<string, { value: string; priority: number }>()
+  let exchange = '', title = '', titlePriority = 0, captureTitle = false
   const stack: string[] = []
   const values = { country: '', 'doc-number': '', kind: '', date: '' }
   let inDoc = 0, total: number | undefined, rangeEnd: number | undefined
@@ -178,6 +180,13 @@ export function parseOpsSearch(xml: string) {
     const parent = stack.at(-1)
     stack.push(tag.local)
     const attr = (name: string) => Object.values(tag.attributes).find(a => a.local === name)?.value ?? ''
+    if (tag.local === 'exchange-document') {
+      exchange=(attr('country')+attr('doc-number')+attr('kind')).toUpperCase()
+    }
+    if (exchange && tag.local==='invention-title') {
+      title=''; captureTitle=true
+      titlePriority=attr('lang')==='es'?3:attr('lang')==='en'?2:1
+    }
     if (tag.local === 'biblio-search' && /^\d+$/.test(attr('total-result-count'))) total = Number(attr('total-result-count'))
     if (tag.local === 'range' && parent === 'biblio-search' && /^\d+$/.test(attr('end'))) rangeEnd = Number(attr('end'))
     if (parent === 'publication-reference' && tag.local === 'document-id' && attr('document-id-type') === 'docdb') {
@@ -186,8 +195,14 @@ export function parseOpsSearch(xml: string) {
     }
     if (inDoc && stack.length === inDoc + 1 && Object.hasOwn(values, tag.local)) field = tag.local as keyof typeof values
   })
-  p.on('text', text => { if (field) values[field] += text })
-  p.on('closetag', () => {
+  p.on('text', text => { if (field) values[field] += text; if(captureTitle) title+=text })
+  p.on('closetag', (tag) => {
+    if(tag.local==='invention-title'&&captureTitle){
+      captureTitle=false
+      const value=title.replace(/\s+/g,' ').trim().slice(0,600)
+      if(value&&published.test(exchange)&&(!titles.has(exchange)||titles.get(exchange)!.priority<titlePriority))titles.set(exchange,{value,priority:titlePriority})
+    }
+    if(tag.local==='exchange-document') exchange=''
     if (inDoc && stack.length === inDoc + 1) field = undefined
     if (inDoc && stack.length === inDoc) {
       const n = (values.country.trim() + values['doc-number'].trim() + values.kind.trim()).toUpperCase()
@@ -204,7 +219,7 @@ export function parseOpsSearch(xml: string) {
   })
   p.write(xml).close()
   if (total === undefined || !Number.isSafeInteger(total)) throw new Error('Resultado OPS sin alcance verificable')
-  return { total, rangeEnd, candidates: [...rows.values()] }
+  return { total, rangeEnd, candidates: [...rows.values()].map(row=>titles.has(row.publication_number)?{...row,title:titles.get(row.publication_number)!.value}:row) }
 }
 
 async function searchOps(input: { groups?: unknown; before?: unknown; start?: unknown }, env: Required<Env>, report: ReportQuota) {
@@ -214,9 +229,9 @@ async function searchOps(input: { groups?: unknown; before?: unknown; start?: un
     throw new ServiceError('Tanda de resultados inválida.', 400)
   const end = Math.min(2000, start + searchPageSize - 1)
   const auth = await token(env.EPO_OPS_KEY, env.EPO_OPS_SECRET)
-  const response = await fetchOps('/rest-services/published-data/search?' + new URLSearchParams({ q: query, Range: start + '-' + end }), {
+  const response = await fetchOps('/rest-services/published-data/search/biblio?' + new URLSearchParams({ q: query, Range: start + '-' + end }), {
     headers: { Authorization: 'Bearer ' + auth, Accept: 'application/xml', 'X-OPS-Range': start + '-' + end },
-  }, 256_000, 15_000, 'search', report)
+  }, 1_500_000, 15_000, 'search', report)
   if (response.status === 404) return { query, start, total: 0, candidates: [], next: null }
   if (!response.ok) throw opsFailure(response.status)
   let page: ReturnType<typeof parseOpsSearch>

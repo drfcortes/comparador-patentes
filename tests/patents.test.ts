@@ -123,3 +123,10 @@ it('keeps unknown publication dates flagged as such and excludes known dates out
   const r=await onRequestPost({request:searchReq({before:'2000-05-10'}),env:{...env,EPO_OPS_KEY:'cutoff-test'}})
   expect((await r.json()).candidates).toEqual([{publication_number:'WO0123456A2',date:''}])
 })
+
+it('associates titles only to matching publication and prefers Spanish/English when available',()=>{
+  const enriched=opsPage.replace('</ops:search-result>',`<exchange-document country="EP" doc-number="1000000" kind="A1">
+  <bibliographic-data><invention-title lang="de">Deutsch</invention-title><invention-title lang="en">Heating system</invention-title><invention-title lang="es">Sistema térmico</invention-title></bibliographic-data></exchange-document>
+  <exchange-document country="EP" doc-number="1000000" kind="B1"><bibliographic-data><invention-title lang="es">Otro documento</invention-title></bibliographic-data></exchange-document></ops:search-result>`)
+  expect(parseOpsSearch(enriched).candidates).toEqual([{publication_number:'EP1000000A1',date:'2000-05-10',title:'Sistema térmico'},{publication_number:'WO0123456A2',date:''}])
+})

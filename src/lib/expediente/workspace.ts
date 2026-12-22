@@ -9,6 +9,7 @@ export const draftKeys = {
   comparison: 'comparador-documentos-semanticos-v2',
   claims: 'comparador-solicitud-claims-v1',
   comparisonResult: 'comparador-resultado-semantico-v1',
+  discovery: 'comparador-busqueda-ops-v1',
   searchOptions: 'comparador-opciones-busqueda-v1',
 } as const
 export const stages = ['En análisis', 'En pausa', 'En espera de respuesta', 'Respuesta recibida', 'En revisión de respuesta', 'Concluida', 'Archivada'] as const
