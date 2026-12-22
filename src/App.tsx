@@ -90,8 +90,9 @@ function Workbench({ caseId, onSelectCase }: {caseId: string; onSelectCase: (id:
     } catch { return { operator:'any' as const, engine:'espacenet' as const, query:'' } }
   })
 
-  const [activeTab, setActiveTab] = useState<Tab>(() => window.location.hash === '#entrega' ? 'documentos' : 'busquedas')
-  const [visited, setVisited] = useState<Set<Tab>>(() => new Set(window.location.hash === '#entrega' ? ['busquedas', 'documentos'] : ['busquedas']))
+  const [initialTab] = useState<Tab>(() => window.location.hash === '#entrega' ? 'documentos' : window.location.hash === '#comparacion' ? 'comparacion' : 'busquedas')
+  const [activeTab, setActiveTab] = useState<Tab>(initialTab)
+  const [visited, setVisited] = useState<Set<Tab>>(() => new Set(['busquedas', initialTab]))
   const [concepts, setConcepts] = useState<SearchConcept[]>(() => {
     try { return readStrategyDraft(readDraft(localStorage,caseId,'strategy')) }
     catch { return [] }
@@ -127,7 +128,8 @@ function Workbench({ caseId, onSelectCase }: {caseId: string; onSelectCase: (id:
     setActiveTab(tab)
     const url = new URL(window.location.href)
     if (tab === 'documentos') url.hash = 'entrega'
-    else if (url.hash === '#entrega') url.hash = ''
+    else if (tab === 'comparacion') url.hash = 'comparacion'
+    else if (url.hash === '#entrega' || url.hash === '#comparacion') url.hash = ''
     if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url)
     setVisited(previous => previous.has(tab) ? previous : new Set([...previous, tab]))
   }

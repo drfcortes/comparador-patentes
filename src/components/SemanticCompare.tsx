@@ -4,20 +4,28 @@ import { changeClaimPublication, type ClaimDoc, type Comparison, type RunMessage
 import { normalizePublication, publicationLink, quotaFromResponse, requestOpsClaims, type OpsQuotaReading, type RetrievedClaims } from './semantic/opsLookup'
 import type { SearchConcept, SearchField } from '../utils/strategy'
 
-import { readDraft, writeDraft } from '../lib/expediente/workspace'
+import { readWorkspaceCase, writeDrafts } from '../lib/expediente/workspace'
+import { restoreComparison } from './semantic/savedResult'
 
 const APPLICATION = 'application-claims'
 const newDoc = (): ClaimDoc => ({ id: crypto.randomUUID(), number: '', claims: '' })
 type Notice = { kind: 'info' | 'success' | 'warning' | 'error'; text: string }
 type Progress = { text: string; done?: number; total?: number }
 
-function loadDocs(caseId: string): ClaimDoc[] {
+function loadComparison(caseId: string) {
+  const empty = { claims: null, comparison: null, comparisonResult: null }
+  let stored: { claims: string | null; comparison: string | null; comparisonResult: string | null } = empty
   try {
-    const value: unknown = JSON.parse(readDraft(localStorage,caseId,'comparison') || 'null')
-    if (Array.isArray(value)) return value.filter((d): d is ClaimDoc =>
+    const { drafts } = readWorkspaceCase(localStorage,caseId)
+    stored = { claims: drafts.claims ?? null, comparison: drafts.comparison ?? null, comparisonResult: drafts.comparisonResult ?? null }
+  } catch { /* unavailable storage */ }
+  let docs: ClaimDoc[] = []
+  try {
+    const value: unknown = JSON.parse(stored.comparison || 'null')
+    if (Array.isArray(value)) docs = value.filter((d): d is ClaimDoc =>
       !!d && typeof d.id === 'string' && typeof d.claims === 'string' && typeof d.number === 'string')
-  } catch { /* invalid or inaccessible draft */ }
-  return []
+  } catch { /* unreadable document draft */ }
+  return { docs, stored, saved: restoreComparison(stored.comparisonResult, docs, stored.claims ?? '') }
 }
 
 const panel = 'rounded-xl border border-slate-200 bg-white p-3 sm:p-4'
@@ -309,8 +317,11 @@ function OpsQuotaMeter({ current, lastKnown }: { current?: OpsQuotaReading; last
 }
 
 export function SemanticCompare({ caseId, concepts = [], exact = false }: { caseId: string; concepts?: SearchConcept[]; exact?: boolean }) {
-  const [application, setApplication] = useState(() => { try { return readDraft(localStorage,caseId,'claims') || '' } catch { return '' } })
-  const [docs, setDocs] = useState<ClaimDoc[]>(() => loadDocs(caseId))
+  const [initial] = useState(() => loadComparison(caseId))
+  const [application, setApplication] = useState(initial.stored.claims ?? '')
+  const [docs, setDocs] = useState(initial.docs)
+  const persisted = useRef(initial.stored)
+  const initialView = useRef(initial)
   const [apiKey, setApiKey] = useState('')
   const [quotaStatus, setQuotaStatus] = useState<{ current?: OpsQuotaReading; lastKnown?: OpsQuotaReading }>({})
   function receiveQuota(reading: OpsQuotaReading) {
@@ -322,7 +333,9 @@ export function SemanticCompare({ caseId, concepts = [], exact = false }: { case
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<Progress | undefined>()
   const [general, setGeneral] = useState<Notice | undefined>()
-  const [output, setOutput] = useState<RunOutput>()
+  const [saved, setSaved] = useState(initial.saved)
+  const [storageWarning, setStorageWarning] = useState('')
+  const output = saved?.result
   const keyField = useRef<HTMLInputElement>(null)
   const requests = useRef(new Map<string, AbortController>())
   const fileGeneration = useRef(new Map<string, number>())
@@ -331,11 +344,22 @@ export function SemanticCompare({ caseId, concepts = [], exact = false }: { case
   const activeRun = useRef<number | undefined>(undefined)
 
   useEffect(() => {
+    // Viewing an older or unreadable draft alone must not rewrite it.
+    if (persisted.current === initialView.current.stored && docs === initialView.current.docs && application === (initialView.current.stored.claims ?? '') &&
+        saved === initialView.current.saved) return
+    const patch = { claims: application || null, comparison: docs.length ? JSON.stringify(docs) : null,
+      comparisonResult: saved ? JSON.stringify(saved) : null }
+    // Never replace another tab’s edits or a cleared case with stale state.
+    if (Object.entries(patch).every(([slot, value]) => persisted.current[slot as keyof typeof patch] === value)) return
     try {
-      writeDraft(localStorage,caseId,'comparison',JSON.stringify(docs))
-      writeDraft(localStorage,caseId,'claims',application)
-    } catch { queueMicrotask(() => setGeneral({kind:'error',text:'El navegador no pudo guardar esta comparación. Conserva una copia de los textos antes de salir.'})) }
-  }, [caseId, docs, application])
+      writeDrafts(localStorage,caseId,patch,persisted.current)
+      persisted.current = patch
+      queueMicrotask(() => setStorageWarning(''))
+    } catch (error) {
+      queueMicrotask(() => setStorageWarning(error instanceof Error && error.message.includes('otra pestaña') ? error.message :
+        'No se pudo guardar en este navegador. Conserva una copia antes de cerrar.'))
+    }
+  }, [caseId, docs, application, saved])
   useEffect(() => {
     const activeRequests = requests.current
     const generations = fileGeneration.current
@@ -353,13 +377,13 @@ export function SemanticCompare({ caseId, concepts = [], exact = false }: { case
     fileGeneration.current.set(id, value)
     return value
   }
-  function resetComparison(cancelMessage = false) {
+  function resetComparison(cancelMessage = false, keepResult = false) {
     if (activeRun.current !== undefined) {
       worker.current?.postMessage({ type: 'cancel', id: activeRun.current } satisfies RunRequest)
       activeRun.current = undefined
       setBusy(false)
     }
-    setOutput(undefined)
+    if (!keepResult) setSaved(undefined)
     setProgress(undefined)
     setGeneral(cancelMessage ? { kind: 'info', text: 'Análisis detenido. Tus textos se conservaron.' } : undefined)
   }
@@ -473,7 +497,7 @@ export function SemanticCompare({ caseId, concepts = [], exact = false }: { case
 
   function compare() {
     if (!application.trim() || !docs.some(d => d.claims.trim()) || activeRun.current !== undefined) return
-    resetComparison()
+    resetComparison(false, true)
     setBusy(true)
     setProgress({ text: 'Preparando comparación local…' })
     const id = ++runId.current
@@ -497,7 +521,7 @@ export function SemanticCompare({ caseId, concepts = [], exact = false }: { case
             activeRun.current = undefined
             setBusy(false)
             setProgress(undefined)
-            setOutput(msg.result)
+            setSaved({ version: 1, at: new Date().toISOString(), result: msg.result })
           }
         }
         next.onerror = () => {
@@ -513,9 +537,13 @@ export function SemanticCompare({ caseId, concepts = [], exact = false }: { case
   const ready = Boolean(application.trim() && docs.some(d => d.claims.trim()))
   return <div className="space-y-4 text-slate-900">
     <header>
-      <h2 className="text-xl font-semibold tracking-tight text-slate-950">Comparar reivindicaciones</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-xl font-semibold tracking-tight text-slate-950">Comparar reivindicaciones</h2>
+        {output && <button type="button" className={button} onClick={() => document.getElementById('semantic-results')?.scrollIntoView({block:'start'})}>Ver resultados</button>}
+      </div>
       <p className="mt-1 text-sm text-slate-600">Encuentra pasajes candidatos en tus documentos D con MiniLM. Los textos se analizan en tu navegador.</p>
     </header>
+    {storageWarning && <Feedback notice={{kind:"warning",text:storageWarning}} />}
     <div className="grid min-w-0 items-start gap-3 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
       <section aria-labelledby="semantic-application" className={panel + ' min-w-0 space-y-3'}>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -590,16 +618,18 @@ export function SemanticCompare({ caseId, concepts = [], exact = false }: { case
           <button type="button" className={primary} disabled={busy || !ready} onClick={compare}>
             <GitCompareArrows size={15} aria-hidden="true" />{busy ? 'Analizando…' : 'Comparar reivindicaciones'}
           </button>
-          {busy && <button type="button" className={button} onClick={() => resetComparison(true)}><Square size={14} aria-hidden="true" /> Detener</button>}
+          {busy && <button type="button" className={button} onClick={() => resetComparison(true, true)}><Square size={14} aria-hidden="true" /> Detener</button>}
         </div>
       </div>
       {!ready && <p className="text-sm text-slate-600">Agrega texto a la solicitud y a un documento D para comparar.</p>}
+      {ready && !output && !busy && <p className="text-sm text-slate-600">Todavía no hay resultados guardados para estos textos.</p>}
       <Feedback notice={general} />
       {!!progress && <div className="space-y-1" role="status">
         <p className="text-sm text-slate-700">{progress.text}{progress.total ? ' · ' + progress.done + ' de ' + progress.total + ' pasajes' : ''}</p>
         {!!progress.total && <progress className="h-2 w-full accent-teal-700" value={progress.done} max={progress.total} aria-label="Progreso de comparación" />}
       </div>}
       {output && <>
+        {!storageWarning && saved && <p className="text-xs text-slate-600">Último resultado guardado · {new Date(saved.at).toLocaleString("es-MX", {dateStyle:"short",timeStyle:"short"})}</p>}
         <p className="flex items-start gap-2 rounded-lg bg-slate-50 p-2.5 text-xs text-slate-700"><CircleHelp size={16} className="shrink-0" aria-hidden="true" /> La similitud sugiere qué pasajes revisar. No es un porcentaje de novedad ni demuestra equivalencia técnica.</p>
         {output.applicationLimited && <p className="text-sm text-amber-900">Se compararon los primeros 50 pasajes de la solicitud. Divide el texto para revisar los restantes.</p>}
         {output.comparisons.map((result, position) => {

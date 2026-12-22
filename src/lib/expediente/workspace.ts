@@ -8,6 +8,7 @@ export const draftKeys = {
   strategy: strategyKey,
   comparison: 'comparador-documentos-semanticos-v2',
   claims: 'comparador-solicitud-claims-v1',
+  comparisonResult: 'comparador-resultado-semantico-v1',
   searchOptions: 'comparador-opciones-busqueda-v1',
 } as const
 export const stages = ['En análisis', 'En pausa', 'En espera de respuesta', 'Respuesta recibida', 'En revisión de respuesta', 'Concluida', 'Archivada'] as const
@@ -86,10 +87,23 @@ export function initializeWorkspace(storage: StoragePort) {
 export function readDraft(storage: StoragePort, id: string, slot: DraftSlot) {
   return readWorkspaceCase(storage,id).drafts[slot] ?? null
 }
-export function writeDraft(storage: StoragePort, id: string, slot: DraftSlot, value: string) {
+export function writeDrafts(storage: StoragePort, id: string, patch: Partial<Record<DraftSlot, string | null>>,
+  expected: Partial<Record<DraftSlot, string | null>> = {}) {
   const record = readWorkspaceCase(storage,id)
-  if (record.drafts[slot] === value) return
-  save(storage, { ...record, drafts: { ...record.drafts, [slot]: value }, updated: utc() })
+  const matches = (values: Partial<Record<DraftSlot, string | null>>) =>
+    Object.entries(values).every(([slot, value]) => (record.drafts[slot as DraftSlot] ?? null) === value)
+  if (!matches(expected)) throw new Error('Esta solicitud cambió en otra pestaña. No se sobrescribió lo que estaba guardado.')
+  if (matches(patch)) return
+  const drafts = { ...record.drafts }
+  for (const [key, value] of Object.entries(patch)) {
+    const slot = key as DraftSlot
+    if (value == null) delete drafts[slot]
+    else drafts[slot] = value
+  }
+  save(storage, { ...record, drafts, updated: utc() })
+}
+export function writeDraft(storage: StoragePort, id: string, slot: DraftSlot, value: string) {
+  writeDrafts(storage,id,{ [slot]:value })
 }
 export function recordWorkspaceEvent(storage: StoragePort, id: string, stage: Stage, kind: string, note = '') {
   const current = readWorkspaceCase(storage,id)
