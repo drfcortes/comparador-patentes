@@ -29,7 +29,7 @@ it('requires app access and rejects ambiguous requests before using quota',async
 })
 it('fetches exact DOCDB reference and gracefully handles unavailable claims',async()=>{
   const fetch=vi.fn().mockResolvedValueOnce(Response.json({access_token:'fake',expires_in:600}))
-    .mockResolvedValueOnce(new Response(xml)).mockResolvedValueOnce(new Response('',{status:404}))
+    .mockResolvedValueOnce(new Response(xml)).mockResolvedValueOnce(new Response('<fault>SERVER.EntityNotFound</fault>',{status:404}))
   vi.stubGlobal('fetch',fetch)
   const r=await onRequestPost({request:req('app-only'),env})
   expect(await r.json()).toMatchObject({results:[{publication_number:'EP1000000A1',claims:expect.stringContaining('1. A device')}]})
@@ -135,8 +135,8 @@ it('expone el estado real de OPS, el semáforo y una pausa indicada, sin enviar 
   const at=Date.UTC(2026,11,21,12)
   const headers=new Headers({'X-Throttling-Control':'overloaded (retrieval=yellow:50, search=black:0, inpadoc=green:8)','Retry-After':'60000','Authorization':'private'})
   expect(opsControlHeaders(headers,403,'search',at)).toEqual({
-    'X-OPS-Upstream-Status':'403','X-OPS-Service-State':'overloaded','X-OPS-search-Light':'black','X-OPS-search-Limit':'0',
-    'X-OPS-retrieval-Light':'yellow','X-OPS-retrieval-Limit':'50','X-OPS-Retry-At':String(at+60_000),
+    'X-OPS-Upstream-Status':'403','X-OPS-Stage':'search','X-OPS-Service-State':'overloaded','X-OPS-search-Light':'black','X-OPS-search-Limit':'0',
+    'X-OPS-retrieval-Light':'yellow','X-OPS-retrieval-Limit':'50','X-OPS-Retry-At':String(at+60_000),'X-OPS-Retry-Source':'provider',
   })
 })
 it('distingue acceso denegado, saturación de una consulta y cuota semanal en el servidor',async()=>{
@@ -148,6 +148,8 @@ it('distingue acceso denegado, saturación de una consulta y cuota semanal en el
   const scoped={...env,EPO_OPS_KEY:'error-classification-test'}
   const denial=await onRequestPost({request:searchReq({}),env:scoped})
   expect(denial.headers.get('X-OPS-Upstream-Status')).toBe('403')
+  expect(denial.headers.get('X-OPS-Fault-Code')).toBe('CLIENT.RobotDetected')
+  expect(denial.headers.get('X-OPS-Stage')).toBe('search')
   expect(await denial.json()).toMatchObject({code:'denied'})
   const resource=await onRequestPost({request:searchReq({}),env:scoped})
   expect(resource.headers.get('X-OPS-Upstream-Status')).toBe('503')
@@ -156,4 +158,32 @@ it('distingue acceso denegado, saturación de una consulta y cuota semanal en el
   const error=await quota.json()
   expect(error.code).toBe('quota')
   expect(JSON.stringify(error)).not.toContain('private text')
+})
+
+
+it('distingue el 404 documentado sin datos de un recurso inexistente o una respuesta HTML',async()=>{
+  const f=vi.fn().mockResolvedValueOnce(Response.json({access_token:'fixture',expires_in:300}))
+    .mockResolvedValueOnce(new Response('<fault>CLIENT.NotFound</fault>',{status:404}))
+    .mockResolvedValueOnce(new Response('<html>404 Not Found</html>',{status:404}))
+    .mockResolvedValueOnce(new Response('<fault>SERVER.EntityNotFound: No results found</fault>',{status:404}))
+    .mockResolvedValueOnce(new Response('<fault>CLIENT.InvalidReference</fault>',{status:404}))
+    .mockResolvedValueOnce(new Response('<fault>SERVER.EntityNotFound</fault>',{status:404}))
+  vi.stubGlobal('fetch',f)
+  const scoped={...env,EPO_OPS_KEY:'notfound-test'}
+  const first=await onRequestPost({request:searchReq({}),env:scoped})
+  expect(first.ok).toBe(false);expect(first.headers.get('X-OPS-Fault-Code')).toBe('CLIENT.NotFound');expect(await first.json()).not.toHaveProperty('total')
+  const html=await onRequestPost({request:searchReq({}),env:scoped});expect(html.ok).toBe(false);expect(html.headers.get('X-OPS-Fault-Code')).toBeNull()
+  const empty=await onRequestPost({request:searchReq({}),env:scoped});expect(await empty.json()).toMatchObject({total:0,candidates:[]})
+  const invalid=await onRequestPost({request:req('app-only'),env:scoped});expect(invalid.ok).toBe(false);expect(await invalid.json()).not.toHaveProperty('results')
+  const missing=await onRequestPost({request:req('app-only'),env:scoped});expect(await missing.json()).toEqual({results:[],manualFallback:true})
+})
+it('separa la espera preventiva de la que reporta el proveedor y no promete acceso',()=>{
+  const at=Date.UTC(2026,11,21,12)
+  expect(opsControlHeaders(new Headers({'X-Throttling-Control':'busy (search=black:0)'}),403,'search',at)).toMatchObject({'X-OPS-Retry-Source':'estimate','X-OPS-Retry-At':String(at+60000)})
+  expect(opsControlHeaders(new Headers({'Retry-After':'900000'}),403,'search',at)).toMatchObject({'X-OPS-Retry-Source':'provider','X-OPS-Retry-At':String(at+900000)})
+})
+it('identifica la etapa de autenticación y no expone detalles privados',async()=>{
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce(new Response('developer account is blocked. private actual response',{status:403})))
+  const r=await onRequestPost({request:req('app-only'),env:{...env,EPO_OPS_KEY:'blocked-token-test'}})
+  expect(r.headers.get('X-OPS-Stage')).toBe('token');expect(r.headers.get('X-OPS-Fault-Code')).toBe('developer-account-blocked');expect(JSON.stringify(await r.json())).not.toContain('private actual response')
 })

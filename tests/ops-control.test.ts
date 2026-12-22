@@ -24,11 +24,17 @@ describe('Regulación de tráfico según EPO OPS',()=>{
   it('espera el plazo oficial y sólo reintenta una limitación temporal confirmada',async()=>{
     vi.useFakeTimers();vi.setSystemTime(Date.now()+1_200_000)
     const at=Date.now()
-    const fetch=vi.fn().mockResolvedValueOnce(Response.json({code:'throttled',error:'Pausa'},{status:503,headers:{'X-OPS-Quota-Checked-At':String(at),'X-OPS-Upstream-Status':'429','X-OPS-Retry-At':String(at+60000)}})).mockResolvedValueOnce(Response.json({total:1}))
+    const fetch=vi.fn().mockResolvedValueOnce(Response.json({code:'throttled',error:'Pausa'},{status:503,headers:{'X-OPS-Quota-Checked-At':String(at),'X-OPS-Upstream-Status':'429','X-OPS-Retry-At':String(at+60000),'X-OPS-Retry-Source':'provider'}})).mockResolvedValueOnce(Response.json({total:1}))
     vi.stubGlobal('fetch',fetch)
     const pending=postOps({},'test',new AbortController().signal,'search')
     await vi.advanceTimersByTimeAsync(59_000);expect(fetch).toHaveBeenCalledTimes(1)
     await vi.advanceTimersByTimeAsync(2000);expect((await pending).status).toBe(200)
     expect(fetch).toHaveBeenCalledTimes(2)
   })
+})
+
+it('no reintenta automáticamente una espera calculada por la app',async()=>{
+  vi.useFakeTimers();vi.setSystemTime(Date.now()+2400000)
+  const at=Date.now();const f=vi.fn().mockResolvedValueOnce(Response.json({code:'throttled'},{status:503,headers:{'X-OPS-Quota-Checked-At':String(at),'X-OPS-Upstream-Status':'429','X-OPS-Retry-At':String(at+60000),'X-OPS-Retry-Source':'estimate'}}))
+  vi.stubGlobal('fetch',f);expect((await postOps({},'test',new AbortController().signal,'search')).status).toBe(503);expect(f).toHaveBeenCalledTimes(1)
 })

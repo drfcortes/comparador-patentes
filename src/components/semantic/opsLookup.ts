@@ -15,7 +15,7 @@ export function publicationLink(number: string) {
 }
 
 type Light='green'|'yellow'|'red'|'black'
-export type OpsQuotaReading = { used?: number; exhausted: boolean; checkedAt: number; upstreamStatus?:number; searchLight?:Light; searchLimit?:number; retrievalLight?:Light; retrievalLimit?:number; retryAt?:number; rejection?:string }
+export type OpsQuotaReading = { used?: number; exhausted: boolean; checkedAt: number; upstreamStatus?:number; searchLight?:Light; searchLimit?:number; retrievalLight?:Light; retrievalLimit?:number; retryAt?:number; retrySource?:'provider'|'estimate'; stage?:'token'|'claims'|'search'; faultCode?:string; rejection?:string }
 const light=(value:string|null):Light|undefined=>value==='green'||value==='yellow'||value==='red'||value==='black'?value:undefined
 const safeInt=(value:string|null)=>value&&/^\d+$/.test(value)&&Number.isSafeInteger(Number(value))?Number(value):undefined
 export function intervalFromReading(reading:OpsQuotaReading, service:'search'|'retrieval'){
@@ -60,7 +60,7 @@ export async function waitForOps(signal:AbortSignal,onWait?:(seconds:number)=>vo
     signal.throwIfAborted()
     const g=readGate(),now=Date.now()
     const delay=Math.max(0,g.last+(g.windowUntil>now?g.interval:12500)-now,g.blockedUntil-now)
-    if(delay>90_000)throw new OpsRequestError('OPS solicitó esperar hasta '+new Date(now+delay).toLocaleString('es-MX')+'. La búsqueda se conserva.','throttled')
+    if(delay>90_000)throw new OpsRequestError('La conexión está en pausa hasta '+new Date(now+delay).toLocaleString('es-MX')+'. La búsqueda se conserva.','throttled')
     if(!delay){saveGate({...g,last:now});return}
     onWait?.(Math.ceil(delay/1000));await pause(Math.min(1000,delay),signal)
   }
@@ -81,7 +81,7 @@ export async function postOps(body:unknown,key:string,signal:AbortSignal,service
     if(reading)receiveQuota?.(reading)
     // Only retry a service-confirmed temporary throttle, once, after its
     // announced pause. Unknown access refusals or quota exhaustion stop.
-    if(attempt===0&&!response.ok&&reading?.retryAt&&reading.retryAt>Date.now()&&reading.retryAt-Date.now()<=90_000){
+    if(attempt===0&&!response.ok&&reading?.retrySource==='provider'&&reading.retryAt&&reading.retryAt>Date.now()&&reading.retryAt-Date.now()<=90_000){
       const error=await response.clone().json().catch(()=>null)
       if(error?.code==='throttled')continue
     }
@@ -93,7 +93,8 @@ export function quotaFromResponse(headers: Headers): OpsQuotaReading | undefined
   const time = headers.get('X-OPS-Quota-Checked-At')
   if (!time || !/^\d+$/.test(time) || !Number.isSafeInteger(Number(time)) || Number(time) > 8.64e15) return undefined
   const bytes = headers.get('X-OPS-Weekly-Used-Bytes')
-  const control={upstreamStatus:safeInt(headers.get('X-OPS-Upstream-Status')),searchLight:light(headers.get('X-OPS-search-Light')),searchLimit:safeInt(headers.get('X-OPS-search-Limit')),retrievalLight:light(headers.get('X-OPS-retrieval-Light')),retrievalLimit:safeInt(headers.get('X-OPS-retrieval-Limit')),retryAt:safeInt(headers.get('X-OPS-Retry-At')),rejection:headers.get('X-OPS-Rejection')||undefined}
+  const retrySource=headers.get('X-OPS-Retry-Source'),stage=headers.get('X-OPS-Stage'),faultCode=headers.get('X-OPS-Fault-Code')
+  const control={retrySource:retrySource==='provider'||retrySource==='estimate'?retrySource:undefined,stage:stage==='token'||stage==='claims'||stage==='search'?stage:undefined,faultCode:faultCode&&/^(?:CLIENT\.(?:RobotDetected|NotFound|InvalidReference|WrongReferenceFormatting|InvalidQuery|CQL|AmbiguousRequest|MethodNotAllowed)|SERVER\.(?:EntityNotFound|LimitedServerResources|DomainAccess)|developer-account-blocked|blacklisting)$/.test(faultCode)?faultCode:undefined,upstreamStatus:safeInt(headers.get('X-OPS-Upstream-Status')),searchLight:light(headers.get('X-OPS-search-Light')),searchLimit:safeInt(headers.get('X-OPS-search-Limit')),retrievalLight:light(headers.get('X-OPS-retrieval-Light')),retrievalLimit:safeInt(headers.get('X-OPS-retrieval-Limit')),retryAt:safeInt(headers.get('X-OPS-Retry-At')),rejection:headers.get('X-OPS-Rejection')||undefined}
   return { ...Object.fromEntries(Object.entries(control).filter(([,v])=>v!==undefined)), checkedAt: Number(time), used: bytes && /^\d+$/.test(bytes) && Number.isSafeInteger(Number(bytes)) ? Number(bytes) : undefined,
     exhausted: headers.get('X-OPS-Weekly-Exhausted') === '1',
 

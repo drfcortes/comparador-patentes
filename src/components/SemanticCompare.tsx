@@ -331,8 +331,10 @@ function OpsQuotaMeter({ current, lastKnown }: { current?: OpsQuotaReading; last
     </div>
     {percent !== undefined && <progress className={'block h-2 w-full ' + (alert ? 'accent-rose-700' : percent >= 80 ? 'accent-amber-600' : 'accent-[#40592e]')}
       aria-label="Porcentaje de cuota semanal gratuita de OPS utilizado" value={percent} max={100} />}
-    {current?.upstreamStatus!==undefined&&<p className="text-slate-600">Respuesta de OPS: HTTP {current.upstreamStatus}{current.searchLight?' · Búsqueda: '+({green:'disponible',yellow:'moderada',red:'restringida',black:'suspendida'}[current.searchLight]):''}{current.searchLimit!==undefined?' · '+current.searchLimit+' consultas por minuto informadas':''}.</p>}
-    {current?.retryAt&&<p className="text-amber-900">Última pausa indicada por la EPO hasta {new Date(current.retryAt).toLocaleTimeString('es-MX')}.</p>}
+    {current?.upstreamStatus!==undefined&&<p className="text-slate-600">Respuesta de OPS: HTTP {current.upstreamStatus}{current.stage?' · '+({token:'Autenticación',claims:'Reivindicaciones',search:'Búsqueda bibliográfica'}[current.stage]):''}{current.searchLight?' · Búsqueda: '+({green:'disponible',yellow:'moderada',red:'restringida',black:'suspendida'}[current.searchLight]):''}{current.searchLimit!==undefined?' · '+current.searchLimit+' consultas por minuto informadas':''}.</p>}
+    {current?.faultCode&&<p className="text-rose-900">Código OPS: <strong>{current.faultCode}</strong>{current.upstreamStatus===403&&<> · <a className="pc-link" href="https://www.epo.org/en/contact-us?subject_searching_pk=ops-web-api&amp;topic=pk" target="_blank" rel="noopener noreferrer">Consultar soporte OPS</a></>}</p>}
+    {current?.retrievalLight&&<p className="text-slate-600">Recuperación de documentos: {({green:'disponible',yellow:'moderada',red:'restringida',black:'suspendida'}[current.retrievalLight])}{current.retrievalLimit!==undefined?' · '+current.retrievalLimit+' solicitudes por minuto':''}.</p>}
+    {current?.retryAt&&<p className="text-amber-900">{current.retrySource==='provider'?'Pausa mínima informada por OPS':'Pausa preventiva calculada por la app'} hasta {new Date(current.retryAt).toLocaleString('es-MX')}. No garantiza que se restablezca el servicio.</p>}
     {lastKnown && <p className="text-slate-600">Lectura de la EPO: {new Date(lastKnown.checkedAt).toLocaleString('es-MX',{dateStyle:'short',timeStyle:'short'})}.</p>}
   </div>
 }
